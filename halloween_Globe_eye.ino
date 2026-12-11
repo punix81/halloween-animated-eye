@@ -57,13 +57,18 @@ const char* CONFIG_PATH = "/config.json";
 // Cryptomonnaies (CoinGecko, HTTPS)
 // ============================================================
 
-const uint32_t BITCOIN_DUREE_MS = 30000;      // Affichage par defaut.
-const uint32_t ETHEREUM_DUREE_MS = 30000;     // Affichage par defaut.
+const uint32_t CRYPTO_DUREE_MS = 30000;       // Affichage par defaut.
 const uint32_t CRYPTO_REFRESH_MS = 15000;     // Rafraichissement "live".
 const uint32_t CRYPTO_CACHE_MAX_MS = 300000;  // 5 min sans nouvel appel.
 const uint32_t CRYPTO_MAX_AGE_MS = 900000;    // 15 min maximum pour afficher.
 const uint32_t CRYPTO_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
 const uint16_t COULEUR_ETHEREUM = 0x63FD;     // Bleu Ethereum.
+
+// Tableau "cryptos" de /config.json : 10 entrees maximum.
+const uint8_t MAX_CRYPTOS = 10;
+const uint8_t CRYPTO_ID_MAX = 32;
+const uint8_t CRYPTO_NOM_MAX = 20;
+const uint8_t CRYPTO_SYMBOLE_MAX = 4;
 
 // Racines ISRG (Let's Encrypt) utilisees par api.coingecko.com.
 static const char CA_ISRG[] =
@@ -170,8 +175,6 @@ struct Configuration {
   char lieu[24] = "Position";
   uint8_t bouclesParGif = GIF_LOOPS_PER_FILE;
   uint32_t dureeMeteoMs = METEO_DUREE_MS;
-  uint32_t dureeBitcoinMs = BITCOIN_DUREE_MS;
-  uint32_t dureeEthereumMs = ETHEREUM_DUREE_MS;
 };
 
 Configuration config;
@@ -192,10 +195,11 @@ uint8_t echecsMeteo = 0;
 uint32_t meteoProchaineTentativeMs = 0;
 
 struct Crypto {
-  const char* id;
-  const char* nom;
-  const char* symbole;
+  char id[CRYPTO_ID_MAX];
+  char nom[CRYPTO_NOM_MAX];
+  char symbole[CRYPTO_SYMBOLE_MAX];
   uint16_t couleur;
+  uint32_t dureeMs;
   bool valide;
   float chf;
   float usd;
@@ -204,16 +208,9 @@ struct Crypto {
   uint8_t echecs;
   uint32_t prochaineTentativeMs;
 
-  Crypto(
-    const char* identifiant,
-    const char* nomAffiche,
-    const char* symboleAffiche,
-    uint16_t couleurAffichee
-  )
-    : id(identifiant),
-      nom(nomAffiche),
-      symbole(symboleAffiche),
-      couleur(couleurAffichee),
+  Crypto()
+    : couleur(GC9A01A_ORANGE),
+      dureeMs(CRYPTO_DUREE_MS),
       valide(false),
       chf(0.0f),
       usd(0.0f),
@@ -221,11 +218,48 @@ struct Crypto {
       recuMs(0),
       echecs(0),
       prochaineTentativeMs(0) {
+    id[0] = '\0';
+    nom[0] = '\0';
+    symbole[0] = '\0';
   }
 };
 
-Crypto cryptoBitcoin("bitcoin", "BITCOIN", "B", GC9A01A_ORANGE);
-Crypto cryptoEthereum("ethereum", "ETHEREUM", "E", COULEUR_ETHEREUM);
+// Cryptomonnaies creees depuis le tableau "cryptos" de /config.json.
+Crypto cryptos[MAX_CRYPTOS];
+uint8_t nombreCryptos = 0;
+
+// Valeurs par defaut des cryptos les plus courantes : l'utilisateur peut
+// ne renseigner que l'identifiant CoinGecko ("id") dans config.json.
+struct CryptoConnue {
+  const char* id;
+  const char* nom;
+  const char* symbole;
+  uint16_t couleur;
+};
+
+const CryptoConnue CRYPTOS_CONNUES[] = {
+  {"bitcoin", "BITCOIN", "B", GC9A01A_ORANGE},
+  {"ethereum", "ETHEREUM", "E", COULEUR_ETHEREUM},
+  {"solana", "SOLANA", "S", 0x1792},
+  {"cardano", "CARDANO", "A", 0x0195},
+  {"dogecoin", "DOGECOIN", "D", 0xC526},
+  {"ripple", "RIPPLE", "X", 0x2145},
+  {"litecoin", "LITECOIN", "L", 0x32F3},
+  {"polkadot", "POLKADOT", "P", 0xE00F},
+  {"chainlink", "CHAINLINK", "L", 0x2ADB},
+  {"binancecoin", "BNB", "B", 0xF5C5},
+  {"tether", "TETHER", "T", 0x250F},
+  {"tron", "TRON", "T", 0xF821},
+};
+
+// Couleurs attribuees dans l'ordre aux cryptos sans valeur connue.
+const uint16_t COULEURS_CRYPTO_PAR_DEFAUT[] = {
+  GC9A01A_ORANGE,
+  COULEUR_ETHEREUM,
+  0x1792,
+  0xC526,
+  0xE00F,
+};
 
 // Le GC9A01 fait 240 pixels de large.
 uint16_t lignePixels[240];
@@ -291,6 +325,209 @@ int32_t positionnerFichierGIF(
 }
 
 // ============================================================
+// Helpers de configuration des cryptomonnaies
+// ============================================================
+
+void copierEnMinuscules(const char* source, char* sortie, size_t taille) {
+  size_t i = 0;
+
+  for (; source[i] != '\0' && i + 1 < taille; i++) {
+    char caractere = source[i];
+
+    if (caractere >= 'A' && caractere <= 'Z') {
+      caractere = caractere - 'A' + 'a';
+    }
+
+    sortie[i] = caractere;
+  }
+
+  sortie[i] = '\0';
+}
+
+// Un identifiant CoinGecko ne contient que des minuscules, des chiffres
+// et des tirets (exemples : bitcoin, avalanche-2, usd-coin).
+bool identifiantCryptoValide(const char* id) {
+  if (id == nullptr || id[0] == '\0') {
+    return false;
+  }
+
+  for (const char* p = id; *p != '\0'; p++) {
+    char caractere = *p;
+
+    if (!((caractere >= 'a' && caractere <= 'z') ||
+          (caractere >= '0' && caractere <= '9') ||
+          caractere == '-')) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// Nom par defaut quand aucun "nom" n'est fourni : "avalanche-2" -> "AVALANCHE 2".
+void copierNomDepuisId(const char* id, char* sortie, size_t taille) {
+  size_t i = 0;
+
+  for (; id[i] != '\0' && i + 1 < taille; i++) {
+    char caractere = id[i];
+
+    if (caractere >= 'a' && caractere <= 'z') {
+      caractere = caractere - 'a' + 'A';
+    } else if (caractere == '-') {
+      caractere = ' ';
+    }
+
+    sortie[i] = caractere;
+  }
+
+  sortie[i] = '\0';
+}
+
+const CryptoConnue* trouverCryptoConnue(const char* id) {
+  const size_t nombreConnues =
+    sizeof(CRYPTOS_CONNUES) / sizeof(CRYPTOS_CONNUES[0]);
+
+  for (size_t i = 0; i < nombreConnues; i++) {
+    if (strcmp(CRYPTOS_CONNUES[i].id, id) == 0) {
+      return &CRYPTOS_CONNUES[i];
+    }
+  }
+
+  return nullptr;
+}
+
+// Convertit une couleur "#RRGGBB" (ou "0xRRGGBB") en RGB565.
+bool convertirCouleur(const char* texte, uint16_t& couleur) {
+  if (texte == nullptr || texte[0] == '\0') {
+    return false;
+  }
+
+  const char* hexa = texte;
+
+  if (hexa[0] == '#') {
+    hexa++;
+  } else if (hexa[0] == '0' && (hexa[1] == 'x' || hexa[1] == 'X')) {
+    hexa += 2;
+  }
+
+  if (strlen(hexa) != 6) {
+    return false;
+  }
+
+  char* fin = nullptr;
+  unsigned long valeur = strtoul(hexa, &fin, 16);
+
+  if (fin == nullptr || *fin != '\0' || valeur > 0xFFFFFFUL) {
+    return false;
+  }
+
+  uint8_t rouge = static_cast<uint8_t>((valeur >> 16) & 0xFF);
+  uint8_t vert = static_cast<uint8_t>((valeur >> 8) & 0xFF);
+  uint8_t bleu = static_cast<uint8_t>(valeur & 0xFF);
+
+  couleur = static_cast<uint16_t>(
+    ((rouge & 0xF8) << 8) |
+    ((vert & 0xFC) << 3) |
+    (bleu >> 3)
+  );
+
+  return true;
+}
+
+// Ajoute une cryptomonnaie au tableau utilise par la boucle principale.
+// Les parametres nom / symbole / couleurTexte peuvent etre nullptr : les
+// valeurs par defaut sont alors deduites de l'identifiant.
+bool ajouterCrypto(
+  const char* identifiant,
+  const char* nom,
+  const char* symbole,
+  const char* couleurTexte,
+  uint32_t dureeMs
+) {
+  if (nombreCryptos >= MAX_CRYPTOS) {
+    Serial.printf(
+      "ATTENTION : maximum de %u cryptos atteint, entree ignoree.\n",
+      (unsigned int)MAX_CRYPTOS
+    );
+    return false;
+  }
+
+  if (identifiant == nullptr ||
+      strlen(identifiant) >= CRYPTO_ID_MAX) {
+    Serial.println(
+      "ATTENTION : identifiant crypto absent ou trop long, entree ignoree."
+    );
+    return false;
+  }
+
+  char id[CRYPTO_ID_MAX];
+  copierEnMinuscules(identifiant, id, sizeof(id));
+
+  if (!identifiantCryptoValide(id)) {
+    Serial.printf(
+      "ATTENTION : identifiant crypto invalide (%s), entree ignoree.\n",
+      identifiant
+    );
+    return false;
+  }
+
+  const CryptoConnue* connue = trouverCryptoConnue(id);
+  Crypto& crypto = cryptos[nombreCryptos];
+
+  strlcpy(crypto.id, id, sizeof(crypto.id));
+
+  if (nom != nullptr && nom[0] != '\0') {
+    strlcpy(crypto.nom, nom, sizeof(crypto.nom));
+  } else if (connue != nullptr) {
+    strlcpy(crypto.nom, connue->nom, sizeof(crypto.nom));
+  } else {
+    copierNomDepuisId(id, crypto.nom, sizeof(crypto.nom));
+  }
+
+  if (symbole != nullptr && symbole[0] != '\0') {
+    strlcpy(crypto.symbole, symbole, sizeof(crypto.symbole));
+  } else if (connue != nullptr) {
+    strlcpy(crypto.symbole, connue->symbole, sizeof(crypto.symbole));
+  } else {
+    crypto.symbole[0] = crypto.nom[0];
+    crypto.symbole[1] = '\0';
+  }
+
+  uint16_t couleur = 0;
+
+  if (convertirCouleur(couleurTexte, couleur)) {
+    crypto.couleur = couleur;
+  } else if (connue != nullptr) {
+    crypto.couleur = connue->couleur;
+  } else {
+    const size_t nombreCouleurs =
+      sizeof(COULEURS_CRYPTO_PAR_DEFAUT) /
+      sizeof(COULEURS_CRYPTO_PAR_DEFAUT[0]);
+
+    crypto.couleur =
+      COULEURS_CRYPTO_PAR_DEFAUT[nombreCryptos % nombreCouleurs];
+  }
+
+  crypto.dureeMs = dureeMs;
+  nombreCryptos++;
+
+  return true;
+}
+
+// Duree d'affichage en secondes, bornee entre 0 et 3600.
+uint32_t dureeCryptoMs(long secondes) {
+  if (secondes < 0) {
+    secondes = 0;
+  }
+
+  if (secondes > 3600) {
+    secondes = 3600;
+  }
+
+  return static_cast<uint32_t>(secondes) * 1000;
+}
+
+// ============================================================
 // Configuration lue depuis /config.json sur la carte SD
 // ============================================================
 
@@ -308,7 +545,7 @@ bool chargerConfiguration() {
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   JsonDocument doc;
 #else
-  DynamicJsonDocument doc(2048);
+  DynamicJsonDocument doc(4096);
 #endif
 
   DeserializationError erreur = deserializeJson(doc, fichier);
@@ -394,34 +631,94 @@ bool chargerConfiguration() {
     meteoSecondes = 3600;
   }
 
-  // Duree d'affichage du bitcoin, en secondes.
-  long bitcoinSecondes = BITCOIN_DUREE_MS / 1000;
+  // Cryptomonnaies : tableau "cryptos" (10 entrees maximum).
+  // Chaque entree doit contenir un "id" CoinGecko ; "nom", "symbole",
+  // "couleur" et "display" sont optionnels.
+  nombreCryptos = 0;
 
-  if (!doc["displayBitcoin"].isNull()) {
-    bitcoinSecondes = doc["displayBitcoin"].as<long>();
-  }
+  JsonArray tableauCryptos = doc["cryptos"].as<JsonArray>();
 
-  if (bitcoinSecondes < 0) {
-    bitcoinSecondes = 0;
-  }
+  if (!tableauCryptos.isNull()) {
+    for (JsonVariant entree : tableauCryptos) {
+      if (nombreCryptos >= MAX_CRYPTOS) {
+        Serial.printf(
+          "ATTENTION : maximum de %u cryptos, entrees supplementaires ignorees.\n",
+          (unsigned int)MAX_CRYPTOS
+        );
+        break;
+      }
 
-  if (bitcoinSecondes > 3600) {
-    bitcoinSecondes = 3600;
-  }
+      const char* identifiant = "";
+      const char* nom = "";
+      const char* symbole = "";
+      const char* couleur = "";
+      long secondes = CRYPTO_DUREE_MS / 1000;
 
-  // Duree d'affichage de l'ethereum, en secondes.
-  long ethereumSecondes = ETHEREUM_DUREE_MS / 1000;
+      JsonObject objet = entree.as<JsonObject>();
 
-  if (!doc["displayEthereum"].isNull()) {
-    ethereumSecondes = doc["displayEthereum"].as<long>();
-  }
+      if (!objet.isNull()) {
+        identifiant = objet["id"] | "";
+        nom = objet["nom"] | "";
+        symbole = objet["symbole"] | "";
+        couleur = objet["couleur"] | "";
 
-  if (ethereumSecondes < 0) {
-    ethereumSecondes = 0;
-  }
+        if (!objet["display"].isNull()) {
+          secondes = objet["display"].as<long>();
+        }
+      } else if (entree.is<const char*>()) {
+        // Forme courte : "cryptos": ["bitcoin", "ethereum"].
+        identifiant = entree.as<const char*>();
+      } else {
+        Serial.println(
+          "ATTENTION : entree crypto invalide (objet ou chaine attendu), entree ignoree."
+        );
+        continue;
+      }
 
-  if (ethereumSecondes > 3600) {
-    ethereumSecondes = 3600;
+      if (identifiant[0] == '\0') {
+        Serial.println(
+          "ATTENTION : entree crypto sans \"id\", entree ignoree."
+        );
+        continue;
+      }
+
+      ajouterCrypto(
+        identifiant,
+        nom,
+        symbole,
+        couleur,
+        dureeCryptoMs(secondes)
+      );
+    }
+  } else {
+    // Retrocompatibilite : sans tableau "cryptos", on conserve les cles
+    // displayBitcoin / displayEthereum des versions precedentes.
+    long bitcoinSecondes = CRYPTO_DUREE_MS / 1000;
+
+    if (!doc["displayBitcoin"].isNull()) {
+      bitcoinSecondes = doc["displayBitcoin"].as<long>();
+    }
+
+    long ethereumSecondes = CRYPTO_DUREE_MS / 1000;
+
+    if (!doc["displayEthereum"].isNull()) {
+      ethereumSecondes = doc["displayEthereum"].as<long>();
+    }
+
+    ajouterCrypto(
+      "bitcoin",
+      nullptr,
+      nullptr,
+      nullptr,
+      dureeCryptoMs(bitcoinSecondes)
+    );
+    ajouterCrypto(
+      "ethereum",
+      nullptr,
+      nullptr,
+      nullptr,
+      dureeCryptoMs(ethereumSecondes)
+    );
   }
 
   strlcpy(config.ssid, ssid, sizeof(config.ssid));
@@ -432,8 +729,6 @@ bool chargerConfiguration() {
   config.longitude = longitude;
   config.bouclesParGif = static_cast<uint8_t>(boucles);
   config.dureeMeteoMs = static_cast<uint32_t>(meteoSecondes) * 1000;
-  config.dureeBitcoinMs = static_cast<uint32_t>(bitcoinSecondes) * 1000;
-  config.dureeEthereumMs = static_cast<uint32_t>(ethereumSecondes) * 1000;
   config.wifiConfiguree = (config.ssid[0] != '\0');
 
   if (config.wifiConfiguree) {
@@ -444,16 +739,35 @@ bool chargerConfiguration() {
 
   Serial.printf(
     "Configuration : lieu=%s, position=%.4f/%.4f, "
-    "boucles=%u, meteo=%u s, bitcoin=%u s, ethereum=%u s, WiFi=%s.\n",
+    "boucles=%u, meteo=%u s, WiFi=%s.\n",
     config.lieu,
     config.latitude,
     config.longitude,
     static_cast<unsigned int>(config.bouclesParGif),
     static_cast<unsigned int>(config.dureeMeteoMs / 1000),
-    static_cast<unsigned int>(config.dureeBitcoinMs / 1000),
-    static_cast<unsigned int>(config.dureeEthereumMs / 1000),
     config.wifiConfiguree ? "configure" : "absent"
   );
+
+  if (nombreCryptos == 0) {
+    Serial.println("Cryptos : aucune fenetre configuree.");
+  } else {
+    Serial.printf(
+      "Cryptos : %u fenetre(s) dans l'ordre de config.json.\n",
+      (unsigned int)nombreCryptos
+    );
+
+    for (uint8_t i = 0; i < nombreCryptos; i++) {
+      Serial.printf(
+        "  %u. %s (id=%s, symbole=%s) : %u s%s\n",
+        (unsigned int)(i + 1),
+        cryptos[i].nom,
+        cryptos[i].id,
+        cryptos[i].symbole,
+        static_cast<unsigned int>(cryptos[i].dureeMs / 1000),
+        cryptos[i].dureeMs == 0 ? " (fenetre desactivee)" : ""
+      );
+    }
+  }
 
   if (!config.wifiConfiguree) {
     Serial.println(
@@ -1133,9 +1447,38 @@ void afficherCrypto(Crypto& crypto) {
 
   // Logo simplifie : disque colore avec l'initiale du symbole.
   tft.fillCircle(120, 74, 18, crypto.couleur);
+
+  // Centrer le symbole dans le disque (taille 2 des qu'il depasse
+  // un caractere, pour rester dans le cercle).
+  int16_t x1 = 0;
+  int16_t y1 = 0;
+  uint16_t largeurSymbole = 0;
+  uint16_t hauteurSymbole = 0;
+
+  size_t longueurSymbole = strlen(crypto.symbole);
+  uint8_t tailleSymbole = 3;
+
+  if (longueurSymbole == 2) {
+    tailleSymbole = 2;
+  } else if (longueurSymbole > 2) {
+    tailleSymbole = 1;
+  }
+
+  tft.setTextSize(tailleSymbole);
+  tft.getTextBounds(
+    crypto.symbole,
+    0,
+    0,
+    &x1,
+    &y1,
+    &largeurSymbole,
+    &hauteurSymbole
+  );
   tft.setTextColor(GC9A01A_BLACK);
-  tft.setTextSize(3);
-  tft.setCursor(111, 62);
+  tft.setCursor(
+    120 - largeurSymbole / 2 - x1,
+    74 - hauteurSymbole / 2 - y1
+  );
   tft.print(crypto.symbole);
 
   char montant[24];
@@ -1556,10 +1899,13 @@ void loop() {
         (unsigned int)bouclesGIF
       );
 
-      // Fenetres crypto (Bitcoin puis Ethereum) puis meteo entre deux GIF ;
-      // chaque fenetre peut etre ecourtee par un appui tactile.
-      afficherCryptoTransition(cryptoBitcoin, config.dureeBitcoinMs);
-      afficherCryptoTransition(cryptoEthereum, config.dureeEthereumMs);
+      // Fenetres crypto, dans l'ordre du tableau "cryptos" de
+      // /config.json, puis meteo entre deux GIF ; chaque fenetre peut
+      // etre ecourtee par un appui tactile.
+      for (uint8_t i = 0; i < nombreCryptos; i++) {
+        afficherCryptoTransition(cryptos[i], cryptos[i].dureeMs);
+      }
+
       afficherMeteoTransition();
 
       afficherGIFSuivant();

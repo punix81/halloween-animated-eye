@@ -1,7 +1,7 @@
 # Œil démoniaque Halloween — ESP32-S2 + écran rond GC9A01 + GIF sur microSD
 
 Projet Arduino pour afficher une animation d’œil démoniaque sur un écran rond GC9A01 de 240 × 240 pixels.  
-Les animations sont lues depuis une carte microSD sous forme de fichiers GIF, un bouton tactile permet de passer d’un GIF à l’autre, et trois fenêtres d’informations s’affichent entre les GIF : le cours du Bitcoin, celui de l’Ethereum puis la météo locale.
+Les animations sont lues depuis une carte microSD sous forme de fichiers GIF, un bouton tactile permet de passer d’un GIF à l’autre, et des fenêtres d’informations s’affichent entre les GIF : les cours des cryptomonnaies configurées (Bitcoin et Ethereum par défaut) puis la météo locale.
 
 ## Aperçu
 
@@ -11,9 +11,9 @@ Le sketch :
 - initialise une carte microSD sur le même bus SPI ;
 - recherche automatiquement tous les fichiers `.gif` à la racine de la carte SD ;
 - décode les GIF avec la bibliothèque `AnimatedGIF` ;
-- joue chaque GIF entièrement `5` fois, puis affiche le cours du Bitcoin, celui de l’Ethereum puis la météo avant de passer au suivant ;
+- joue chaque GIF entièrement `5` fois, puis affiche les fenêtres des cryptomonnaies configurées (Bitcoin et Ethereum par défaut), puis la météo, avant de passer au suivant ;
 - change aussi de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6` ;
-- se connecte au WiFi et récupère la météo avec l’API Open-Meteo (sans clé) et les cours du Bitcoin et de l’Ethereum avec CoinGecko (sans clé).
+- se connecte au WiFi et récupère la météo avec l’API Open-Meteo (sans clé) et les cours des cryptomonnaies avec CoinGecko (sans clé).
 
 ## Matériel nécessaire
 
@@ -122,8 +122,7 @@ const uint16_t GIF_RESTART_DELAY_MS = 10;
 const uint8_t GIF_LOOPS_PER_FILE = 5;
 const uint16_t TOUCH_DEBOUNCE_MS = 60;
 const uint32_t METEO_DUREE_MS = 30000;
-const uint32_t BITCOIN_DUREE_MS = 30000;
-const uint32_t ETHEREUM_DUREE_MS = 30000;
+const uint32_t CRYPTO_DUREE_MS = 30000;
 const uint32_t CRYPTO_REFRESH_MS = 15000;
 ```
 
@@ -135,9 +134,7 @@ Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléverseme
 
 `METEO_DUREE_MS` est la valeur par défaut de la durée d’affichage de la météo entre deux GIF (`30000 ms`, soit 30 secondes). Elle est remplacée par le paramètre `displayMeteo` de `/config.json`.
 
-`BITCOIN_DUREE_MS` est la valeur par défaut de la durée d’affichage du cours du Bitcoin (`30000 ms`). Elle est remplacée par le paramètre `displayBitcoin` de `/config.json`.
-
-`ETHEREUM_DUREE_MS` est la valeur par défaut de la durée d’affichage du cours de l’Ethereum (`30000 ms`). Elle est remplacée par le paramètre `displayEthereum` de `/config.json`.
+`CRYPTO_DUREE_MS` est la valeur par défaut de la durée d’affichage d’une fenêtre crypto (`30000 ms`, soit 30 secondes). Elle est remplacée, pour chaque cryptomonnaie, par le paramètre `display` de `/config.json`.
 
 `CRYPTO_REFRESH_MS` contrôle le rafraîchissement des cours pendant les fenêtres crypto (`15000 ms`, soit toutes les 15 secondes).
 
@@ -147,15 +144,15 @@ Chaque GIF est joué entièrement le nombre de fois défini par `animetedGif` da
 
 Un appui sur le bouton tactile passe immédiatement au GIF suivant et remet le compteur de lectures à zéro.
 
-## Cryptomonnaies : Bitcoin et Ethereum
+## Cryptomonnaies : fenêtres configurables
 
-Les cours sont récupérés auprès de **CoinGecko** (gratuit, sans clé) et affichés **entre les GIF et la météo** : après les lectures d’un GIF, la fenêtre Bitcoin s’affiche, puis celle de l’Ethereum, puis la météo, puis le GIF suivant démarre.
+Les cours sont récupérés auprès de **CoinGecko** (gratuit, sans clé) et affichés **entre les GIF et la météo** : après les lectures d’un GIF, une fenêtre s’affiche pour chaque cryptomonnaie du tableau `cryptos` de `/config.json`, dans l’ordre du tableau, puis la météo, puis le GIF suivant démarre. Jusqu’à **10 cryptomonnaies** peuvent être configurées.
 
 - prix en **CHF** (grand format) et en **USD** (secondaire) ;
 - variation sur **24 h** (vert si positive, rouge si négative) ;
 - mention `LIVE` et rafraîchissement du cours toutes les **15 secondes** pendant l’affichage.
 
-Les durées d’affichage se règlent avec `displayBitcoin` et `displayEthereum` dans `/config.json` (secondes, `30` par défaut chacune, `0` désactive la fenêtre correspondante).
+Chaque entrée possède un identifiant CoinGecko (`id`) obligatoire ; `nom`, `symbole`, `couleur` et `display` sont optionnels. Pour les cryptos courantes (Bitcoin, Ethereum, Solana, Cardano, Dogecoin, XRP, Litecoin, Polkadot, Chainlink, BNB, Tether, TRON), le nom, le symbole et la couleur sont fournis automatiquement. Les durées d’affichage se règlent avec `display` (secondes, `30` par défaut, `0` désactive la fenêtre correspondante).
 
 La requête utilise **HTTPS** avec validation des racines Let’s Encrypt (ISRG Root X1/X2) et une synchronisation NTP de l’heure, nécessaire à la vérification du certificat. Aucune donnée personnelle n’est envoyée. Les cours sont mis en cache 5 minutes pour limiter les appels à l’API ; après 3 échecs consécutifs, le sketch patiente 10 minutes avant de réessayer.
 
@@ -176,8 +173,17 @@ Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depu
   "lieu": "Berne",
   "animetedGif": 5,
   "displayMeteo": 30,
-  "displayBitcoin": 30,
-  "displayEthereum": 30
+  "cryptos": [
+    { "id": "bitcoin", "display": 30 },
+    { "id": "ethereum", "display": 30 },
+    {
+      "id": "solana",
+      "nom": "SOLANA",
+      "symbole": "S",
+      "couleur": "#14F195",
+      "display": 20
+    }
+  ]
 }
 ```
 
@@ -186,8 +192,15 @@ Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depu
 - `lieu` : texte affiché en haut de l’écran (24 caractères maximum).
 - `animetedGif` : nombre de lectures complètes d’un GIF avant de passer au suivant (`1` à `255`, défaut `5`). L’alias `animatedGif` est aussi accepté.
 - `displayMeteo` : durée d’affichage de la météo en secondes (`0` à `3600`, défaut `30`). `0` désactive l’affichage de la météo.
-- `displayBitcoin` : durée d’affichage du cours du Bitcoin en secondes (`0` à `3600`, défaut `30`). `0` désactive la fenêtre Bitcoin.
-- `displayEthereum` : durée d’affichage du cours de l’Ethereum en secondes (`0` à `3600`, défaut `30`). `0` désactive la fenêtre Ethereum.
+- `cryptos` : tableau des cryptomonnaies à afficher, dans l’ordre du tableau, **10 entrées maximum**. Chaque entrée accepte les clés suivantes :
+  - `id` (**obligatoire**) : identifiant CoinGecko en minuscules, chiffres et tirets (`bitcoin`, `ethereum`, `avalanche-2`, `usd-coin`, etc.) ;
+  - `nom` (optionnel) : nom affiché en haut de l’écran (19 caractères maximum) ;
+  - `symbole` (optionnel) : 1 à 3 caractères affichés dans le disque coloré ;
+  - `couleur` (optionnel) : couleur au format `#RRGGBB` (ou `0xRRGGBB`) ;
+  - `display` (optionnel) : durée d’affichage en secondes (`0` à `3600`, défaut `30`). `0` désactive la fenêtre de cette crypto.
+  - Sans `nom`, `symbole` ni `couleur`, des valeurs par défaut sont déduites de l’identifiant (table de cryptos courantes ou initiale du nom).
+  - Forme courte acceptée : `"cryptos": ["bitcoin", "ethereum", "solana"]` (durée `30` s par défaut pour chaque crypto). Les deux formes peuvent être mélangées dans le tableau.
+- Sans tableau `cryptos`, les clés historiques `displayBitcoin` et `displayEthereum` restent acceptées et produisent les deux fenêtres Bitcoin puis Ethereum. Un tableau `cryptos` vide désactive toutes les fenêtres crypto.
 
 Un modèle est fourni dans le dépôt : `config.example.json`. Copiez-le sous le nom `config.json` à la racine de la carte SD, puis adaptez les valeurs. Ce fichier n’est pas versionné par git.
 
@@ -298,11 +311,11 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Vérifier que `config.json` est un JSON valide (virgules, guillemets, pas de commentaires).
 - Si le log indique `EmptyInput`, le fichier est vide : recopiez son contenu depuis `config.example.json`.
 
-### Les fenêtres Bitcoin / Ethereum ne s’affichent pas
+### Les fenêtres crypto ne s’affichent pas
 
-- Vérifier que `displayBitcoin` et/ou `displayEthereum` sont supérieurs à `0` (`0` désactive la fenêtre concernée).
-- Les fenêtres apparaissent entre les GIF et la météo, après `animetedGif` lectures d’un GIF, dans l’ordre Bitcoin puis Ethereum.
-- Consulter le moniteur série : `Heure NTP synchronisee`, `BITCOIN : ...`, `ETHEREUM : ...`, `... : echec HTTP (429)`.
+- Vérifier que le tableau `cryptos` de `/config.json` contient au moins une entrée avec un `id` valide et un `display` supérieur à `0` (`0` désactive la fenêtre concernée).
+- Les fenêtres apparaissent entre les GIF et la météo, après `animetedGif` lectures d’un GIF, dans l’ordre du tableau `cryptos`.
+- Consulter le moniteur série : `Heure NTP synchronisee`, `BITCOIN : ...`, `SOLANA : ...`, `... : echec HTTP (429)`, et la liste `Cryptos : N fenetre(s)`.
 - Une erreur `429` indique une limite temporaire de l’API CoinGecko : attendre quelques minutes (le sketch patiente 10 minutes après 3 échecs).
 - Vérifier que le réseau WiFi est en **2,4 GHz** et que l’accès Internet fonctionne.
 - L’heure doit être synchronisée par NTP pour valider le certificat HTTPS.
@@ -327,10 +340,10 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Tous les GIF de la racine sont détectés au démarrage et triés alphabétiquement.
 - Le bouton TTP223 est lu en digital avec un anti-rebond de `60 ms`.
 - Le délai entre deux images est géré par le sketch pour rester réactif au bouton tactile.
-- Chaque GIF est relancé à la fin de chaque lecture ; après `animetedGif` lectures, la fenêtre Bitcoin s’affiche, puis celle de l’Ethereum, puis la météo, puis le GIF suivant démarre.
-- La configuration WiFi, la position, le nombre de lectures par GIF et les durées d’affichage sont lues dans `/config.json` sur la carte SD au démarrage.
+- Chaque GIF est relancé à la fin de chaque lecture ; après `animetedGif` lectures, les fenêtres des cryptos configurées s’affichent dans l’ordre du tableau, puis la météo, puis le GIF suivant démarre.
+- La configuration WiFi, la position, le nombre de lectures par GIF, la liste des cryptos et les durées d’affichage sont lues dans `/config.json` sur la carte SD au démarrage.
 - La météo provient d’Open-Meteo en HTTP (données publiques, aucune clé ni donnée personnelle envoyée) et est mise en cache 10 minutes.
-- Les cours du Bitcoin et de l’Ethereum proviennent de CoinGecko en HTTPS (racines ISRG Root X1/X2, heure synchronisée par NTP), rafraîchis toutes les 15 secondes pendant l’affichage et mis en cache 5 minutes.
+- Les cours des cryptomonnaies proviennent de CoinGecko en HTTPS (racines ISRG Root X1/X2, heure synchronisée par NTP), rafraîchis toutes les 15 secondes pendant l’affichage et mis en cache 5 minutes.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
 
 ## Licence
