@@ -1,12 +1,12 @@
 {
-  "wifi_ssid": "xxxxx",
-  "wifi_password": "xxxx",
+  "wifi_ssid": "MonReseauWiFi",
+  "wifi_password": "MonMotDePasse",
   "animetedGif": 2,
   "displayMeteo": 10,
   "displayHeure": 10,
-  "latitude": 46.79558260550576,
-  "longitude": 7.152527107020956,
-  "lieu": "Maison",
+  "latitude": 46.9480,
+  "longitude": 7.4474,
+  "lieu": "Berne",
   "cryptos": [
     { "id": "bitcoin", "display": 10 },
     { "id": "ethereum", "display": 10 },

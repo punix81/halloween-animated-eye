@@ -1,23 +1,19 @@
 # Buddy Orb — compagnon d’affichage ESP32-S2
 
-Buddy Orb affiche des animations GIF et des informations utiles sur un écran rond GC9A01 de 240 × 240 pixels : cryptomonnaies, météo et heure locale.
-Les animations sont lues depuis une carte microSD sous forme de fichiers GIF, un bouton tactile permet de passer d’un GIF à l’autre, et des fenêtres d’informations s’affichent entre les GIF : les cours des cryptomonnaies configurées (Bitcoin et Ethereum par défaut) puis la météo et l’heure locales.
+Buddy Orb est un afficheur **autonome** pour LOLIN S2 Mini (ESP32-S2) et écran rond GC9A01 de 240 × 240 pixels. Il lit les GIF d’une microSD et peut afficher les cours crypto, la météo et l’heure locale. Aucun bridge, plugin OpenCode ou ordinateur n’est nécessaire après le téléversement.
 
-## Aperçu
+**Cycle :** GIF (5 lectures par défaut) → cartes crypto dans l’ordre de la configuration → météo → cadran horaire → GIF suivant. Seules les fenêtres activées s’affichent. Le bouton tactile passe au GIF suivant, sans terminer le reste du cycle. Sans configuration Wi-Fi valide, les GIF restent utilisables.
 
-Le sketch :
+## Démarrage rapide
 
-- initialise un écran TFT rond GC9A01 en SPI matériel ;
-- initialise une carte microSD sur le même bus SPI ;
-- recherche automatiquement tous les fichiers `.gif` à la racine de la carte SD ;
-- décode les GIF avec la bibliothèque `AnimatedGIF` ;
-- joue chaque GIF entièrement `5` fois, puis affiche les fenêtres des cryptomonnaies configurées (Bitcoin et Ethereum par défaut), puis la météo et un cadran horaire, avant de passer au suivant ;
-- change aussi de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6` ;
-- se connecte au WiFi et récupère la météo avec l’API Open-Meteo (sans clé) et les cours des cryptomonnaies avec CoinGecko (sans clé).
+1. Câblez l’écran, le lecteur et le bouton selon le [tableau des connexions](#connexions), carte débranchée.
+2. Préparez une microSD en FAT32 et copiez au moins un GIF **240 × 240 px** à sa racine. Pour les écrans d’information, copiez aussi [`config.example.json`](config.example.json) sous le nom `config.json` à la racine, puis adaptez-le localement.
+3. Téléversez avec [PlatformIO](#compilation-et-téléversement-avec-platformio), méthode de référence, ou [Arduino IDE](#installation-avec-arduino-ide).
+4. Ouvrez le moniteur série à **115200 bauds** : vérifiez que la carte SD est détectée et qu’un GIF est chargé. Avec deux GIF, un appui tactile doit changer d’animation. Avec le Wi-Fi configuré, laissez passer un cycle pour voir les fenêtres activées.
 
 ## Matériel nécessaire
 
-- 1 carte compatible ESP32-S2
+- 1 LOLIN S2 Mini (ESP32-S2), carte cible du dépôt
 - 1 écran rond TFT GC9A01 240 × 240 pixels
 - 1 module lecteur de carte microSD SPI
 - 1 module bouton tactile capacitif TTP223
@@ -42,31 +38,32 @@ Le code utilise un bus SPI matériel partagé entre l’écran et la carte SD.
 
 Notes importantes :
 
-- L’écran et la carte SD partagent `MOSI`, `SCLK` et, si présent côté écran, `MISO`.
+- Reliez les masses de la carte, de l’écran, du lecteur microSD et du TTP223.
+- Sur l’écran SPI, `SDA/DIN` est souvent le nom de `MOSI` et `SCL/CLK` celui de `SCLK` ; ce ne sont pas ici des connexions I²C. `MISO` est nécessaire au lecteur microSD, pas à un écran dépourvu de sortie de données.
 - Chaque périphérique doit avoir son propre `CS`.
 - Le module TTP223 est alimenté en `3,3 V` : `VCC` → `3,3 V`, `GND` → `GND`, `OUT` → `GPIO 6`.
-- Vérifier la logique de tension de vos modules. La plupart des modules ESP32-S2 utilisent du 3,3 V.
+- Les GPIO de l’ESP32-S2 sont en logique **3,3 V**. Vérifiez l’alimentation requise par chacun de vos modules ; ne reliez pas de signal 5 V à un GPIO.
 - Si votre module microSD ne fonctionne pas sur GPIO 34, choisissez une autre broche libre et modifiez `SD_CS` dans `firmware/BuddyOrb/settings.h`.
 
 ## Bibliothèques Arduino
 
-Installer ces bibliothèques depuis le gestionnaire de bibliothèques Arduino :
+Pour Arduino IDE, installez les mêmes versions que celles de [`platformio.ini`](platformio.ini) :
 
-- `Adafruit GFX Library`
-- `Adafruit GC9A01A`
-- `AnimatedGIF` par Larry Bank
-- `ArduinoJson` **7.4.3** par Benoît Blanchon
+| Bibliothèque | Version de référence |
+|---|---:|
+| Adafruit GFX Library | 2.0.1 |
+| Adafruit GC9A01A | 1.2.0 |
+| Adafruit BusIO | 1.17.4 |
+| AnimatedGIF (Larry Bank) | 2.2.3 |
+| ArduinoJson (Benoît Blanchon) | 7.4.3 |
 
-Les bibliothèques suivantes sont généralement incluses avec le support ESP32 Arduino :
-
-- `SPI`
-- `SD`
+`SPI`, `SD`, `WiFi`, `WiFiClientSecure` et `HTTPClient` sont fournis par le cœur Arduino ESP32.
 
 ## Préparation de la carte microSD
 
 1. Formater la carte microSD en `FAT32`.
 2. Copier un ou plusieurs fichiers GIF à la racine de la carte.
-3. Garder l’extension `.gif` ; les noms de fichiers sont libres :
+3. Garder l’extension `.gif` (majuscules acceptées) et utiliser des noms courts :
 
 ```text
 /eye.gif
@@ -74,28 +71,23 @@ Les bibliothèques suivantes sont généralement incluses avec le support ESP32 
 /eye_sleepy.gif
 ```
 
-Au démarrage, le sketch parcourt la racine de la carte et charge tous les fichiers dont l’extension est `.gif`. Ils sont triés par ordre alphabétique, le premier est lu en boucle et chaque appui sur le bouton tactile passe au GIF suivant. Après le dernier fichier, la sélection revient au premier.
+Au démarrage, le sketch retient jusqu’à **32 GIF** éligibles à la racine, puis trie cette sélection par nom. Il commence au premier fichier lisible. Après le dernier, il revient au premier.
 
 Recommandations pour chaque GIF :
 
 - taille idéale : `240 × 240 px` ;
 - format : GIF animé ;
 - éviter les fichiers trop lourds pour garder une lecture fluide ;
-- si le GIF dépasse `240 × 240 px`, il sera coupé par le sketch ;
-- maximum `32` GIF à la racine (les dossiers et fichiers cachés type `._eye.gif` sont ignorés).
+- les GIF plus petits sont centrés ; les GIF plus grands sont **recadrés, pas redimensionnés** ;
+- le [GIF d’exemple](assets/gifs/eye.gif) fait **512 × 365 px** : redimensionnez-le avant de le copier si vous voulez voir l’animation entière ;
+- le nom ne doit pas dépasser **62 octets**, extension comprise. Les dossiers et les noms commençant par `.` ou `_` sont ignorés.
 
 ## Installation avec Arduino IDE
 
-1. Installer Arduino IDE.
-2. Installer le support ESP32 dans le gestionnaire de cartes.
-3. Ouvrir `firmware/BuddyOrb/BuddyOrb.ino` et conserver tous les fichiers de ce dossier ensemble.
-4. Sélectionner la carte ESP32-S2 utilisée.
-5. Installer les bibliothèques listées plus haut.
-6. Brancher l’ESP32-S2 en USB.
-7. Sélectionner le bon port série.
-8. Téléverser le sketch.
-9. Insérer la carte microSD contenant un ou plusieurs `.gif`.
-10. Ouvrir le moniteur série à `115200 bauds` pour vérifier le démarrage.
+1. Dans Arduino IDE, installez le cœur **esp32 by Espressif Systems**. La référence PlatformIO utilise Arduino ESP32 **2.0.14** ; le dépôt ne garantit pas les autres versions.
+2. Ouvrez [`firmware/BuddyOrb/BuddyOrb.ino`](firmware/BuddyOrb/BuddyOrb.ino), en gardant tous les fichiers du dossier ensemble. Installez les [bibliothèques](#bibliothèques-arduino) ci-dessus.
+3. Choisissez **LOLIN S2 Mini**, vérifiez **USB CDC On Boot → Enabled** pour la console USB, puis sélectionnez le port de la carte et téléversez.
+4. Ouvrez le moniteur série à **115200 bauds**. Sous Windows, rechoisissez le port `COM` si son numéro change après le redémarrage.
 
 ## Configuration principale
 
@@ -143,11 +135,11 @@ Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléverseme
 
 Chaque GIF est joué entièrement le nombre de fois défini par `animetedGif` dans `/config.json` (`5` par défaut) avant que le sketch ne passe automatiquement au suivant. Après le dernier fichier, la liste reprend au premier.
 
-Un appui sur le bouton tactile passe immédiatement au GIF suivant et remet le compteur de lectures à zéro.
+Un appui tactile interrompt le cycle et remet le compteur à zéro au passage au GIF suivant. Une requête réseau en cours peut retarder le changement.
 
 ## Cryptomonnaies : fenêtres configurables
 
-Les cours sont récupérés auprès de **CoinGecko** (gratuit, sans clé) et affichés **entre les GIF et la météo** : après les lectures d’un GIF, une fenêtre s’affiche pour chaque cryptomonnaie du tableau `cryptos` de `/config.json`, dans l’ordre du tableau, puis la météo, puis le GIF suivant démarre. Jusqu’à **10 cryptomonnaies** peuvent être configurées.
+Les cours sont récupérés auprès de **CoinGecko** (gratuit, sans clé) et affichés **entre les GIF et la météo** : après les lectures d’un GIF, une fenêtre s’affiche pour chaque cryptomonnaie du tableau `cryptos` de `/config.json`, dans l’ordre du tableau, puis la météo et le cadran horaire si activés, avant le GIF suivant. Jusqu’à **10 cryptomonnaies** peuvent être configurées.
 
 - prix en **CHF** (grand format) et en **USD** (secondaire), avec 2 décimales à partir de 1 et 4 à 8 décimales pour les petits cours ;
 - variation sur **24 h** (vert si positive, rouge si négative) ;
@@ -164,7 +156,7 @@ Il s’agit d’une interrogation périodique de l’API, dont les réponses son
 
 ## Météo et WiFi
 
-La météo est récupérée auprès d’**Open-Meteo** (gratuit, sans clé) et affichée après les fenêtres crypto, avant le GIF suivant. La durée d’affichage et le nombre de lectures par GIF sont configurables dans `/config.json` (`30 s` et `5` lectures par défaut). Un appui sur le bouton tactile écourte l’affichage et passe immédiatement au GIF suivant.
+La météo est récupérée auprès d’**Open-Meteo** (sans clé) et affichée après les fenêtres crypto, avant le cadran horaire. La durée d’affichage et le nombre de lectures par GIF sont configurables dans `/config.json` (`30 s` et `5` lectures par défaut). Un appui tactile écourte l’affichage et passe au GIF suivant.
 
 ### Fichier `/config.json`
 
@@ -196,7 +188,7 @@ Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depu
 
 - `wifi_ssid` / `wifi_password` : réseau WiFi **2,4 GHz** (l’ESP32-S2 ne gère pas le 5 GHz).
 - `latitude` / `longitude` : coordonnées du lieu (entre -90 et 90 / -180 et 180).
-- `lieu` : texte affiché en haut de l’écran (24 caractères maximum).
+- `lieu` : texte affiché en haut de l’écran (23 octets maximum ; gardez un libellé court).
 - `animetedGif` : nombre de lectures complètes d’un GIF avant de passer au suivant (`1` à `255`, défaut `5`). L’alias `animatedGif` est aussi accepté.
 - `displayMeteo` : durée d’affichage de la météo en secondes (`0` à `3600`, défaut `30`). `0` désactive l’affichage de la météo.
 - `displayHeure` : durée du cadran horaire après la météo, en secondes (`0` à `3600`, défaut `10`). `0` désactive ce cadran. Cette option est indépendante de `displayMeteo`.
@@ -208,11 +200,11 @@ Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depu
   - `display` (optionnel) : durée d’affichage en secondes (`0` à `3600`, défaut `30`). `0` désactive la fenêtre de cette crypto.
   - Sans `nom`, `symbole` ni `couleur`, des valeurs par défaut sont déduites de l’identifiant (table de cryptos courantes ou initiale du nom).
   - Forme courte acceptée : `"cryptos": ["bitcoin", "ethereum", "solana"]` (durée `30` s par défaut pour chaque crypto). Les deux formes peuvent être mélangées dans le tableau.
-- Sans tableau `cryptos`, les clés historiques `displayBitcoin` et `displayEthereum` restent acceptées et produisent les deux fenêtres Bitcoin puis Ethereum. Un tableau `cryptos` vide désactive toutes les fenêtres crypto.
+- Si `cryptos` est absent, les clés historiques `displayBitcoin` et `displayEthereum` restent acceptées et produisent les deux fenêtres Bitcoin puis Ethereum. Un tableau `cryptos` vide désactive toutes les fenêtres crypto.
 
-Un modèle est fourni dans le dépôt : `config.example.json`. Copiez-le sous le nom `config.json` à la racine de la carte SD, puis adaptez les valeurs. Ce fichier n’est pas versionné par git.
+Copiez le [modèle `config.example.json`](config.example.json) sous le nom `config.json` à la racine de la microSD. Le modèle contient des exemples, pas les valeurs par défaut du firmware. N’ajoutez jamais votre fichier `config.json`, votre mot de passe ou les coordonnées précises de votre domicile au dépôt.
 
-Si `config.json` est absent ou invalide, le sketch continue à afficher les GIF normalement et les fenêtres d’informations sont simplement désactivées (message dans le moniteur série). Les valeurs hors limites sont ramenées dans les plages autorisées.
+Si `config.json` est absent ou invalide au démarrage, les GIF continuent sans fenêtres d’information. Les coordonnées doivent être deux nombres valides dans les plages indiquées ; des coordonnées hors limites font rejeter le fichier. Les durées numériques hors limites, elles, sont ramenées dans leur plage. Pour un affichage sans réseau, laissez `wifi_ssid` vide ou n’installez pas de `config.json`.
 
 ### Affichage
 
@@ -238,8 +230,8 @@ La météo est mise en cache 10 minutes : si plusieurs GIF s’enchaînent rapid
 Notes :
 
 - l’ESP32-S2 se connecte en WiFi station au démarrage, en arrière-plan : le premier GIF démarre sans attendre le réseau ;
-- la requête météo utilise HTTP vers `api.open-meteo.com` et n’envoie aucune donnée personnelle ; le mot de passe WiFi reste dans `config.json` sur la carte SD ;
-- ne partagez pas la carte SD si elle contient vos identifiants WiFi.
+- le firmware transmet les **coordonnées configurées** à Open-Meteo en **HTTP non chiffré**, pour la météo et le fuseau du cadran, même si la fenêtre météo est désactivée mais que le cadran utilise le réseau. Des coordonnées approximatives de votre ville suffisent en général ;
+- le mot de passe Wi-Fi reste en clair dans `config.json` sur la microSD. Ne partagez pas ce fichier ni la carte s’ils contiennent vos identifiants.
 
 ## Cadran horaire local
 
@@ -268,7 +260,7 @@ Le module TTP223 délivre un niveau `HIGH` tant que le pad est touché. Chaque a
 - `TOUCH_PIN` : broche du signal `OUT` du module (`6` par défaut).
 - `TOUCH_ACTIVE_LEVEL` : `TOUCH_ACTIVE_HIGH` par défaut. Utiliser `TOUCH_ACTIVE_LOW` si le module est configuré en sortie active basse.
 - `TOUCH_DEBOUNCE_MS` : anti-rebond, `60 ms` par défaut.
-- Le bouton est surveillé entre deux images du GIF : la réaction est rapide même si le GIF contient des images lentes.
+- Le bouton est surveillé pendant les délais entre les images et l’affichage des cartes. Une connexion ou une requête réseau en cours peut cependant retarder la réaction.
 
 Câblage du module :
 
@@ -312,19 +304,20 @@ BuddyOrb/
 
 Les fonctions de validation, de calcul et d’anti-rebond n’accèdent pas au matériel. Les tests les compilent directement, ainsi que les modules de transition de l’horloge et du lecteur GIF avec des périphériques simulés. Le générateur d’aperçus utilise le même `render.cpp` que l’ESP32.
 
-Le fichier `/config.json` sur la carte SD et les GIF existants restent compatibles. Les alias `animetedGif`/`animatedGif` et les anciennes clés `displayBitcoin`/`displayEthereum` sont conservés. Les coordonnées doivent être des nombres finis ; une configuration invalide ne remplace pas partiellement l’état courant. Les identifiants crypto invalides et les doublons sont ignorés. Les noms de GIF sont limités à 62 caractères pour réserver la place du `/` initial dans le chemin.
+Le fichier `/config.json` sur la carte SD et les GIF existants restent compatibles. Les alias `animetedGif`/`animatedGif` et les anciennes clés `displayBitcoin`/`displayEthereum` sont conservés. Les coordonnées doivent être des nombres finis ; une configuration invalide ne remplace pas partiellement l’état courant. Les identifiants crypto invalides et les doublons sont ignorés. Les noms de GIF sont limités à 62 octets pour réserver la place du `/` initial dans le chemin.
 
 L’anti-rebond exige maintenant un signal stable pendant 60 ms. Un appui pendant une fenêtre d’information interrompt toute la séquence restante et passe au GIF suivant. Un premier GIF illisible est ignoré au démarrage et une erreur de décodage fait passer au fichier suivant. Après une absence d’animation lisible, un appui tactile relance le scan de la SD. La météo et le fuseau partagent un délai de nouvel essai de 30 secondes, porté à 10 minutes après trois échecs réels, sans cacher un relevé encore valable.
 
 ## Compilation et téléversement avec PlatformIO
 
 ```bash
-pio run
-pio run -t upload --upload-port /dev/ttyACM0
-pio device monitor --port /dev/ttyACM0
+pio run -e lolin_s2_mini
+pio device list
+pio run -e lolin_s2_mini -t upload --upload-port /dev/ttyACM0
+pio device monitor -e lolin_s2_mini --port /dev/ttyACM0
 ```
 
-La cible est la **LOLIN S2 Mini**, avec ESP32 Arduino 2.0.14 et C++17. `platformio.ini` fixe les versions du support ESP32 et des bibliothèques utilisées. La première compilation télécharge ces dépendances. Les fichiers de compilation restent dans `.pio/`, ignoré par Git. Aucun mot de passe WiFi n’est compilé dans le firmware.
+La cible est la **LOLIN S2 Mini**, avec ESP32 Arduino 2.0.14 et C++17. `platformio.ini` fixe les versions du support ESP32 et des bibliothèques utilisées. La première compilation télécharge ces dépendances. Les fichiers de compilation restent dans `.pio/`, ignoré par Git. Remplacez `/dev/ttyACM0` par le port détecté (par exemple `COM9` sous Windows). Aucun mot de passe Wi-Fi n’est compilé dans le firmware.
 
 ## Dépannage
 
@@ -364,18 +357,18 @@ La cible est la **LOLIN S2 Mini**, avec ESP32 Arduino 2.0.14 et C++17. `platform
 
 - Vérifier que `/config.json` est à la racine de la carte microSD, avec `wifi_ssid`, `latitude` et `longitude`.
 - Vérifier que le réseau WiFi est en **2,4 GHz** et que le signal porte à l’emplacement du montage.
-- Consulter le moniteur série : `Configuration chargee`, `WiFi connecte`, `Meteo : ...`.
+- Consulter le moniteur série : ligne `Buddy Orb : ...` si la configuration est chargée, `WiFi indisponible` en cas de problème de connexion, puis `Meteo : ...` à réception des données.
 - Vérifier que `displayMeteo` est supérieur à `0` dans `/config.json` (`0` désactive l’affichage).
 - La météo n’apparaît qu’entre deux GIF, après `animetedGif` lectures d’un GIF.
 - Un appui sur le bouton tactile passe au GIF suivant sans attendre la météo.
 - Vérifier que `config.json` est un JSON valide (virgules, guillemets, pas de commentaires).
-- Si le log indique `EmptyInput`, le fichier est vide : recopiez son contenu depuis `config.example.json`.
+- Si le log indique `EmptyInput`, le fichier est vide : recopiez son contenu depuis [`config.example.json`](config.example.json).
 
 ### Les fenêtres crypto ne s’affichent pas
 
 - Vérifier que le tableau `cryptos` de `/config.json` contient au moins une entrée avec un `id` valide et un `display` supérieur à `0` (`0` désactive la fenêtre concernée).
 - Les fenêtres apparaissent entre les GIF et la météo, après `animetedGif` lectures d’un GIF, dans l’ordre du tableau `cryptos`.
-- Consulter le moniteur série : `Heure NTP synchronisee`, `BITCOIN : ...`, `SOLANA : ...`, `... : echec HTTP (429)`, et la liste `Cryptos : N fenetre(s)`.
+- Consulter le moniteur série : `CoinGecko bitcoin : ...` ou `CoinGecko : echec HTTP (429)`. Le résumé au démarrage indique le nombre de cryptos configurées.
 - Une erreur `429` indique une limite temporaire de l’API CoinGecko : attendre quelques minutes (le sketch respecte `Retry-After`, ou patiente 10 minutes si ce délai est absent).
 - Vérifier que le réseau WiFi est en **2,4 GHz** et que l’accès Internet fonctionne.
 - L’heure doit être synchronisée par NTP pour valider le certificat HTTPS.
@@ -397,12 +390,12 @@ La cible est la **LOLIN S2 Mini**, avec ESP32 Arduino 2.0.14 et C++17. `platform
 
 - L’écran est initialisé à `40 MHz`.
 - La carte SD est initialisée à `10 MHz`.
-- Tous les GIF de la racine sont détectés au démarrage et triés alphabétiquement.
+- Jusqu’à 32 GIF éligibles sont retenus au démarrage, puis triés par nom.
 - Le bouton TTP223 est lu en digital avec un anti-rebond de `60 ms`.
 - Le délai entre deux images est géré par le sketch pour rester réactif au bouton tactile.
-- Chaque GIF est relancé à la fin de chaque lecture ; après `animetedGif` lectures, les fenêtres des cryptos configurées s’affichent dans l’ordre du tableau, puis la météo, puis le GIF suivant démarre.
+- Après `animetedGif` lectures, le firmware affiche les fenêtres activées dans cet ordre : cryptos, météo, cadran.
 - La configuration WiFi, la position, le nombre de lectures par GIF, la liste des cryptos et les durées d’affichage sont lues dans `/config.json` sur la carte SD au démarrage.
-- La météo provient d’Open-Meteo en HTTP (données publiques, aucune clé ni donnée personnelle envoyée) et est mise en cache 10 minutes.
+- La météo est mise en cache 10 minutes. Elle utilise la même requête Open-Meteo que la résolution du fuseau (coordonnées configurées transmises en HTTP).
 - Les cours des cryptomonnaies proviennent de CoinGecko en HTTPS (racines ISRG Root X1/X2, heure synchronisée par NTP), via une requête groupée au plus par minute pendant les fenêtres crypto. L’âge affiché vient du timestamp CoinGecko ; les valeurs de plus de 15 minutes ne sont plus affichées.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
 
@@ -418,9 +411,8 @@ python3 tests/run.py --arduinojson /chemin/vers/ArduinoJson
 
 Les tests de configuration couvrent les types invalides, la compatibilité des clés historiques, les doublons et les durées bornées. Ceux du lecteur GIF et du bouton couvrent les erreurs de décodage, la dernière image et les rebonds. Les tests du cadran couvrent aussi les changements d’heure en Suisse, les décalages fractionnaires, les fuseaux de l’hémisphère sud, le fonctionnement sans écran météo et l’expiration du décalage de secours.
 
-Ils nécessitent `g++`, Python et ArduinoJson 7. Aucun accès réseau ni matériel n’est utilisé.
+Les cinq suites utilisent `g++`, Python et ArduinoJson **7.4.3**. Une fois la bibliothèque disponible, elles ne nécessitent ni réseau ni carte. Elles ne remplacent pas la compilation ESP32-S2 ni un essai sur le montage réel. Voir les [notes de validation](docs/refactoring.md).
 
 ## Licence
 
-Ajoutez la licence de votre choix avant de publier le dépôt.  
-Pour un projet personnel open source simple, une licence `MIT` est souvent suffisante.
+Le dépôt n’inclut pas de fichier de licence pour son code. Vérifiez les autorisations avant toute redistribution ; les GIF et autres ressources peuvent avoir des droits distincts.
