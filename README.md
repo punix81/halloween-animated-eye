@@ -11,8 +11,8 @@ Le sketch :
 - initialise une carte microSD sur le même bus SPI ;
 - recherche automatiquement tous les fichiers `.gif` à la racine de la carte SD ;
 - décode les GIF avec la bibliothèque `AnimatedGIF` ;
-- affiche l’animation en boucle infinie sur l’écran ;
-- change de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6`.
+- joue chaque GIF entièrement `5` fois, puis passe automatiquement au suivant ;
+- change aussi de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6`.
 
 ## Matériel nécessaire
 
@@ -117,6 +117,7 @@ const uint32_t TFT_FREQUENCY = 40000000;
 const uint32_t SD_FREQUENCY  = 10000000;
 
 const uint16_t GIF_RESTART_DELAY_MS = 10;
+const uint8_t GIF_LOOPS_PER_FILE = 5;
 const uint16_t TOUCH_DEBOUNCE_MS = 60;
 ```
 
@@ -124,7 +125,15 @@ Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléverseme
 
 `GIF_RESTART_DELAY_MS` contrôle la petite pause entre la dernière image du GIF et son redémarrage. La valeur `10` garde une boucle quasiment continue.
 
-## Bouton tactile : changer de GIF
+`GIF_LOOPS_PER_FILE` contrôle le nombre de lectures complètes d’un GIF avant le passage automatique au suivant (`5` par défaut).
+
+## Défilement des GIF
+
+Chaque GIF est joué entièrement `GIF_LOOPS_PER_FILE` fois (`5` par défaut) avant que le sketch ne passe automatiquement au suivant. Après le dernier fichier, la liste reprend au premier.
+
+Un appui sur le bouton tactile passe immédiatement au GIF suivant et remet le compteur de lectures à zéro.
+
+## Bouton tactile TTP223
 
 Le module TTP223 délivre un niveau `HIGH` tant que le pad est touché. Chaque appui confirmé passe au GIF suivant de la liste alphabétique ; après le dernier fichier, la sélection revient au premier.
 
@@ -195,6 +204,12 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Les dossiers et fichiers cachés (`._...`) sont ignorés.
 - La liste est limitée à `32` GIF et triée par ordre alphabétique.
 
+### Le GIF ne passe pas au suivant automatiquement
+
+- Vérifier `GIF_LOOPS_PER_FILE` (`5` par défaut).
+- Le passage n’a lieu qu’à la fin d’une lecture complète du GIF ; un GIF long peut mettre du temps.
+- Un appui sur le bouton tactile force immédiatement le passage au suivant.
+
 ### Écran noir
 
 - Vérifier `TFT_CS`, `TFT_DC`, `TFT_RST`, `MOSI` et `SCLK`.
@@ -215,7 +230,7 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Tous les GIF de la racine sont détectés au démarrage et triés alphabétiquement.
 - Le bouton TTP223 est lu en digital avec un anti-rebond de `60 ms`.
 - Le délai entre deux images est géré par le sketch pour rester réactif au bouton tactile.
-- Le GIF courant est relancé automatiquement quand la dernière image est atteinte.
+- Chaque GIF est relancé à la fin de chaque lecture ; après `GIF_LOOPS_PER_FILE` lectures, le GIF suivant démarre automatiquement.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
 
 ## Licence

@@ -35,6 +35,9 @@ const uint32_t SD_FREQUENCY  = 10000000;  // 10 MHz
 
 const uint16_t GIF_RESTART_DELAY_MS = 10;
 
+// Nombre de lectures completes d'un GIF avant de passer au suivant.
+const uint8_t GIF_LOOPS_PER_FILE = 5;
+
 // ============================================================
 // Bouton tactile TTP223 sur GPIO6
 // ============================================================
@@ -75,6 +78,9 @@ File gifFile;
 bool gifActif = false;
 int16_t gifOffsetX = 0;
 int16_t gifOffsetY = 0;
+
+// Nombre de lectures completes du GIF courant depuis son lancement.
+uint8_t bouclesGIF = 0;
 
 // Le GC9A01 fait 240 pixels de large.
 uint16_t lignePixels[240];
@@ -459,10 +465,12 @@ bool afficherGIFSuivant() {
     essais++;
 
     if (lancerGIF(listeGIFs[indexGIF])) {
+      bouclesGIF = 0;
+
       Serial.printf(
-        "Bouton tactile : GIF suivant (%u/%u).\n",
-        indexGIF + 1,
-        nombreGIFs
+        "GIF suivant (%u/%u).\n",
+        (unsigned int)(indexGIF + 1),
+        (unsigned int)nombreGIFs
       );
       return true;
     }
@@ -560,6 +568,7 @@ void loop() {
 
   // Un appui sur le bouton tactile passe au GIF suivant.
   if (boutonTactilePresse()) {
+    Serial.println("Bouton tactile : changement de GIF.");
     afficherGIFSuivant();
     return;
   }
@@ -571,6 +580,26 @@ void loop() {
   if (!gif.playFrame(false, &delaiFrame)) {
     gif.close();
     gifActif = false;
+
+    bouclesGIF++;
+
+    // Le GIF a ete joue entierement : passer au suivant apres
+    // GIF_LOOPS_PER_FILE lectures, sinon le relancer.
+    if (bouclesGIF >= GIF_LOOPS_PER_FILE) {
+      Serial.printf(
+        "%u lectures terminees : passage automatique au GIF suivant.\n",
+        (unsigned int)bouclesGIF
+      );
+
+      afficherGIFSuivant();
+      return;
+    }
+
+    Serial.printf(
+      "Lecture %u/%u terminee, redemarrage du GIF.\n",
+      (unsigned int)bouclesGIF,
+      (unsigned int)GIF_LOOPS_PER_FILE
+    );
 
     delay(GIF_RESTART_DELAY_MS);
 
@@ -586,6 +615,7 @@ void loop() {
   while ((int32_t)(millis() - echeance) < 0) {
     // Pendant l'attente entre deux images, surveiller le bouton tactile.
     if (boutonTactilePresse()) {
+      Serial.println("Bouton tactile : changement de GIF.");
       afficherGIFSuivant();
       return;
     }
