@@ -4,3 +4,8 @@
 
 # Configuration locale (WiFi + position) : ne pas versionner.
 config.json
+
+# Build artifacts and Python caches.
+.pio/
+__pycache__/
+*.pyc

@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Render the sketch's actual GFX functions on the host (g++ and Pillow).
+"""Render Buddy Orb's real display module on the host (g++ and Pillow).
 
-Usage: python3 tools/ui-preview/preview.py /path/to/Adafruit-GFX-Library
+Usage: python3 tools/ui-preview/preview.py /path/to/Adafruit-GFX-Library \
+    [--arduinojson /path/to/ArduinoJson] [--output /tmp/buddy-orb-preview]
 Example values are fictional; no device or network access is used.
 """
 import argparse
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[2]
+FIRMWARE = ROOT / 'firmware/BuddyOrb'
+sys.path.insert(0, str(ROOT / 'tests'))
+from run import arduinojson_path
 
 ARDUINO = r'''
 #pragma once
@@ -38,6 +43,7 @@ class Print {
 public:
   virtual ~Print() = default;
   virtual size_t write(uint8_t) = 0;
+  size_t println(const char* s) { return print(s) + write(10); }
   size_t print(const char* s) {
     size_t n = 0;
     while (*s) n += write(static_cast<uint8_t>(*s++));
@@ -45,21 +51,10 @@ public:
   }
 };
 '''
-HARNESS = r'''
-#include <cstdio>
+HARNESS = r'''#include <cstdio>
 #include <ctime>
-#include <Adafruit_GFX.h>
-#include <Fonts/FreeSansBold9pt7b.h>
-#include <Fonts/FreeSansBold12pt7b.h>
-#include <Fonts/FreeSansBold18pt7b.h>
-#define GC9A01A_ORANGE 0xFD20
-const int GIF_LOOPS_PER_FILE = 5, METEO_DUREE_MS = 30000, HEURE_DUREE_MS = 10000;
-const int CRYPTO_ID_MAX = 32, CRYPTO_NOM_MAX = 20, CRYPTO_SYMBOLE_MAX = 4;
-const int CRYPTO_DUREE_MS = 30000;
-const uint32_t CRYPTO_MAX_AGE_MS = 900000;
-bool cryptoErreurReseau = false;
-char cryptoEtat[24] = "TEST";
-GFXcanvas16 tft(240, 240);
+#include "app.h"
+#include "hardware.h"
 void save(const char* name) {
   FILE* f = fopen(name, "wb");
   fprintf(f, "P6\n240 240\n255\n");
@@ -124,29 +119,38 @@ int main() {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('gfx', type=Path, help='Adafruit GFX library directory')
+    parser.add_argument('--arduinojson', type=Path)
     parser.add_argument('--output', type=Path, default=ROOT / 'docs/ui-preview')
     args = parser.parse_args()
     gfx = args.gfx.resolve()
     if (gfx / 'src/Adafruit_GFX.cpp').exists():
         gfx /= 'src'
-    source = (ROOT / 'halloween_Globe_eye.ino').read_text()
-    # Extract unchanged declarations and drawing code from the firmware.
-    declarations = source[source.index('struct Configuration {'):source.index('// Cryptomonnaies creees')]
-    declarations = declarations.replace('uint32_t meteoProchaineTentativeMs = 0;', '')
-    drawing = source[source.index('const char* libelleMeteo('):source.index('bool recupererMeteo()')]
-    clock = source[source.index('int32_t decalageHoraire('):source.index('bool memoriserFuseauHoraire(')]
-    money = source[source.index('void formaterMontant('):source.index('bool appliquerCoursCrypto(')]
-    crypto = source[source.index('void afficherStatutCrypto('):source.index('void afficherCryptoTransition(')]
     args.output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='buddy-eye-preview-') as directory:
+    with tempfile.TemporaryDirectory(prefix='buddy-orb-preview-') as directory:
         tmp = Path(directory)
         (tmp / 'Arduino.h').write_text(ARDUINO)
         (tmp / 'Print.h').write_text(PRINT)
+        (tmp / 'SPI.h').write_text('#pragma once\ninline int SPI;\n')
+        (tmp / 'Adafruit_GC9A01A.h').write_text('''
+#pragma once
+#include <Adafruit_GFX.h>
+#define GC9A01A_BLACK 0x0000
+#define GC9A01A_RED 0xF800
+class Adafruit_GC9A01A : public GFXcanvas16 {
+ public: Adafruit_GC9A01A(void*, int, int, int) : GFXcanvas16(240, 240) {}
+};
+''')
         for name in ('Adafruit_I2CDevice.h', 'Adafruit_SPIDevice.h'):
             (tmp / name).write_text('#pragma once\n')
-        (tmp / 'preview.cpp').write_text(HARNESS + declarations + clock + drawing + money + crypto + MAIN)
-        subprocess.run(['g++', '-std=c++17', '-DARDUINO=100', '-I', str(tmp),
-                        '-I', str(gfx), str(gfx / 'Adafruit_GFX.cpp'),
+        (tmp / 'preview.cpp').write_text(HARNESS + MAIN)
+        subprocess.run(['g++', '-std=c++17', '-DARDUINO=100',
+                        '-DARDUINOJSON_ENABLE_PROGMEM=0', '-DARDUINOJSON_ENABLE_ARDUINO_STRING=0',
+                        '-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0', '-DARDUINOJSON_ENABLE_ARDUINO_PRINT=0',
+                        '-I', str(tmp),
+                        '-I', str(gfx), '-I', str(FIRMWARE),
+                        '-I', str(arduinojson_path(args.arduinojson)),
+                        str(gfx / 'Adafruit_GFX.cpp'), str(FIRMWARE / 'render.cpp'),
+                        str(FIRMWARE / 'logic.cpp'), str(FIRMWARE / 'state.cpp'),
                         str(tmp / 'preview.cpp'), '-o', str(tmp / 'preview')], check=True)
         subprocess.run([str(tmp / 'preview')], cwd=tmp, check=True)
         for path in tmp.glob('*.ppm'):
@@ -154,7 +158,7 @@ def main():
     names = ('bitcoin', 'ethereum', 'meteo', 'neige')
     board = Image.new('RGB', (1080, 342), '#060a15')
     draw = ImageDraw.Draw(board)
-    draw.text((24, 15), 'BUDDY EYE / INTERFACE CYBERPUNK / 240 x 240', fill='#47e9ff')
+    draw.text((24, 15), 'BUDDY ORB / INTERFACE CYBERPUNK / 240 x 240', fill='#47e9ff')
     for i, name in enumerate(names):
         board.paste(Image.open(args.output / f'{name}.png'), (24 + i * 264, 50))
         draw.text((24 + i * 264, 310), name.upper() + ' / DEMO', fill='#9ba9c3')

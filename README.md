@@ -1,6 +1,6 @@
-# Œil démoniaque Halloween — ESP32-S2 + écran rond GC9A01 + GIF sur microSD
+# Buddy Orb — compagnon d’affichage ESP32-S2
 
-Projet Arduino pour afficher une animation d’œil démoniaque sur un écran rond GC9A01 de 240 × 240 pixels.  
+Buddy Orb affiche des animations GIF et des informations utiles sur un écran rond GC9A01 de 240 × 240 pixels : cryptomonnaies, météo et heure locale.
 Les animations sont lues depuis une carte microSD sous forme de fichiers GIF, un bouton tactile permet de passer d’un GIF à l’autre, et des fenêtres d’informations s’affichent entre les GIF : les cours des cryptomonnaies configurées (Bitcoin et Ethereum par défaut) puis la météo et l’heure locales.
 
 ## Aperçu
@@ -46,7 +46,7 @@ Notes importantes :
 - Chaque périphérique doit avoir son propre `CS`.
 - Le module TTP223 est alimenté en `3,3 V` : `VCC` → `3,3 V`, `GND` → `GND`, `OUT` → `GPIO 6`.
 - Vérifier la logique de tension de vos modules. La plupart des modules ESP32-S2 utilisent du 3,3 V.
-- Si votre module microSD ne fonctionne pas sur GPIO 34, choisissez une autre broche libre et modifiez `SD_CS` dans `halloween_Globe_eye.ino`.
+- Si votre module microSD ne fonctionne pas sur GPIO 34, choisissez une autre broche libre et modifiez `SD_CS` dans `firmware/BuddyOrb/settings.h`.
 
 ## Bibliothèques Arduino
 
@@ -55,7 +55,7 @@ Installer ces bibliothèques depuis le gestionnaire de bibliothèques Arduino :
 - `Adafruit GFX Library`
 - `Adafruit GC9A01A`
 - `AnimatedGIF` par Larry Bank
-- `ArduinoJson` par Benoît Blanchon
+- `ArduinoJson` **7.4.3** par Benoît Blanchon
 
 Les bibliothèques suivantes sont généralement incluses avec le support ESP32 Arduino :
 
@@ -88,7 +88,7 @@ Recommandations pour chaque GIF :
 
 1. Installer Arduino IDE.
 2. Installer le support ESP32 dans le gestionnaire de cartes.
-3. Ouvrir `halloween_Globe_eye.ino`.
+3. Ouvrir `firmware/BuddyOrb/BuddyOrb.ino` et conserver tous les fichiers de ce dossier ensemble.
 4. Sélectionner la carte ESP32-S2 utilisée.
 5. Installer les bibliothèques listées plus haut.
 6. Brancher l’ESP32-S2 en USB.
@@ -99,7 +99,7 @@ Recommandations pour chaque GIF :
 
 ## Configuration principale
 
-Les paramètres importants sont au début du fichier `halloween_Globe_eye.ino`.
+Les broches et les valeurs par défaut sont regroupées dans `firmware/BuddyOrb/settings.h`. Les paramètres utilisateur restent lus depuis `/config.json` sur la carte SD.
 
 ```cpp
 #define SPI_MOSI 11
@@ -231,7 +231,7 @@ L’aperçu est produit à partir des fonctions de dessin du sketch, en 240 × 2
 python3 tools/ui-preview/preview.py /chemin/vers/Adafruit-GFX-Library
 ```
 
-Le script produit aussi les variantes météo et des cas de textes longs dans `docs/ui-preview/`.
+Après `pio run`, le script trouve automatiquement ArduinoJson dans `.pio/libdeps/`. L’option `--arduinojson /chemin/vers/ArduinoJson` permet d’utiliser une copie locale. Le script produit aussi les variantes météo et des cas de textes longs dans `docs/ui-preview/`.
 
 La météo est mise en cache 10 minutes : si plusieurs GIF s’enchaînent rapidement, l’API n’est pas appelée à chaque transition. Le dernier relevé reste utilisable jusqu’à 1 heure.
 
@@ -251,7 +251,7 @@ Aucun nouveau paramètre de localisation n’est nécessaire : `latitude` et `lo
 
 La durée se règle avec `"displayHeure": 10`. Les configurations existantes sans cette clé activent automatiquement le cadran pendant 10 secondes. `0` le désactive. Un appui tactile écourte son affichage. Le cadran fonctionne aussi avec `displayMeteo: 0` ou une liste `cryptos` vide.
 
-Les règles POSIX intégrées dans `timezone_rules.h` proviennent de la base IANA **2026f**, dans le domaine public. Elles permettent notamment de passer automatiquement entre CET et CEST, même hors connexion après la première résolution du fuseau. Le fuseau est revalidé toutes les 10 minutes lorsqu’une fenêtre météo ou horaire est présentée. Certaines exceptions politiques/calendaires ne s’expriment pas en POSIX : si la règle locale ne correspond pas au décalage courant de l’API, ce décalage est utilisé temporairement, avec une validité maximale d’une heure. Une absence d’heure NTP ou de fuseau fiable affiche un état d’attente, sans supposer un décalage à partir de la seule longitude.
+Les règles POSIX intégrées dans `firmware/BuddyOrb/timezone_rules.h` proviennent de la base IANA **2026f**, dans le domaine public. Elles permettent notamment de passer automatiquement entre CET et CEST, même hors connexion après la première résolution du fuseau. Le fuseau est revalidé toutes les 10 minutes lorsqu’une fenêtre météo ou horaire est présentée. Certaines exceptions politiques/calendaires ne s’expriment pas en POSIX : si la règle locale ne correspond pas au décalage courant de l’API, ce décalage est utilisé temporairement, avec une validité maximale d’une heure. Une absence d’heure NTP ou de fuseau fiable affiche un état d’attente, sans supposer un décalage à partir de la seule longitude.
 
 Pour régénérer la table à partir d’un système Linux disposant de `tzdata` :
 
@@ -283,30 +283,48 @@ Les GIF illisibles sont ignorés : le sketch essaie automatiquement le fichier s
 ## Architecture du dépôt
 
 ```text
-halloween_Globe_eye/
-├── assets/
-│   └── gifs/
-│       ├── README.md
-│       └── eye.gif
-├── docs/
-│   └── README.md
-├── config.example.json
-├── .gitignore
-├── halloween_Globe_eye.ino
-├── timezone_rules.h
-└── README.md
+BuddyOrb/
+├── firmware/BuddyOrb/
+│   ├── BuddyOrb.ino          # démarrage matériel et boucle Arduino
+│   ├── settings.h           # broches, limites et valeurs par défaut
+│   ├── models.h             # structures de données sans dépendance matérielle
+│   ├── state.h / state.cpp  # état partagé des fenêtres
+│   ├── app.h                # interfaces entre les modules
+│   ├── logic.h / logic.cpp  # cours, fuseaux, temporisations et anti-rebond
+│   ├── config_logic.cpp     # validation atomique du JSON et compatibilité
+│   ├── configuration.cpp    # lecture de config.json depuis la SD
+│   ├── render.cpp           # dessin des écrans GC9A01
+│   ├── gif_player.cpp       # fichiers SD, décodage et défilement
+│   ├── input.cpp            # bouton tactile
+│   ├── network.cpp          # WiFi et synchronisation NTP
+│   ├── weather.cpp          # cache et requêtes météo/fuseau partagés
+│   ├── crypto.cpp           # requêtes groupées CoinGecko et transitions
+│   ├── clock.cpp            # affichage périodique de l’horloge
+│   ├── certificates.h       # racines TLS CoinGecko
+│   └── timezone_rules.h     # table IANA vers POSIX générée
+├── assets/gifs/             # animations à copier à la racine de la SD
+├── docs/ui-preview/         # aperçus avec données fictives
+├── tests/native/            # tests compilés contre les vrais modules
+├── tools/                   # rendu sur ordinateur et génération des fuseaux
+├── platformio.ini           # cible LOLIN S2 Mini et dépendances épinglées
+└── config.example.json      # modèle à copier sur la SD
 ```
 
-Rôle des dossiers :
+Les fonctions de validation, de calcul et d’anti-rebond n’accèdent pas au matériel. Les tests les compilent directement, ainsi que les modules de transition de l’horloge et du lecteur GIF avec des périphériques simulés. Le générateur d’aperçus utilise le même `render.cpp` que l’ESP32.
 
-- `timezone_rules.h` : règles de conversion des fuseaux IANA vers POSIX, incluses avec le sketch.
-- `halloween_Globe_eye.ino` : sketch Arduino principal. Il reste à la racine car Arduino IDE attend souvent le fichier `.ino` dans le dossier du projet.
-- `assets/gifs/` : sauvegarde des GIFs utilisés par le projet.
-- `config.example.json` : modèle de configuration WiFi/localisation à copier sous le nom `config.json` sur la carte microSD.
-- `docs/` : photos de montage, schémas de câblage, notes de boîtier ou documentation complémentaire.
-- `.gitignore` : exclut les fichiers locaux inutiles comme la configuration IDE et le `config.json` contenant les identifiants WiFi.
+Le fichier `/config.json` sur la carte SD et les GIF existants restent compatibles. Les alias `animetedGif`/`animatedGif` et les anciennes clés `displayBitcoin`/`displayEthereum` sont conservés. Les coordonnées doivent être des nombres finis ; une configuration invalide ne remplace pas partiellement l’état courant. Les identifiants crypto invalides et les doublons sont ignorés. Les noms de GIF sont limités à 62 caractères pour réserver la place du `/` initial dans le chemin.
 
-Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour GitHub. Pour faire fonctionner le montage, copiez les GIF voulus à la racine de la carte microSD en conservant l’extension `.gif`.
+L’anti-rebond exige maintenant un signal stable pendant 60 ms. Un appui pendant une fenêtre d’information interrompt toute la séquence restante et passe au GIF suivant. Un premier GIF illisible est ignoré au démarrage et une erreur de décodage fait passer au fichier suivant. Après une absence d’animation lisible, un appui tactile relance le scan de la SD. La météo et le fuseau partagent un délai de nouvel essai de 30 secondes, porté à 10 minutes après trois échecs réels, sans cacher un relevé encore valable.
+
+## Compilation et téléversement avec PlatformIO
+
+```bash
+pio run
+pio run -t upload --upload-port /dev/ttyACM0
+pio device monitor --port /dev/ttyACM0
+```
+
+La cible est la **LOLIN S2 Mini**, avec ESP32 Arduino 2.0.14 et C++17. `platformio.ini` fixe les versions du support ESP32 et des bibliothèques utilisées. La première compilation télécharge ces dépendances. Les fichiers de compilation restent dans `.pio/`, ignoré par Git. Aucun mot de passe WiFi n’est compilé dans le firmware.
 
 ## Dépannage
 
@@ -390,14 +408,15 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 
 ## Vérification des cours et de l’heure sur ordinateur
 
-Les tests de régression exécutent le formatage, la validation des réponses JSON, le calcul de l’âge, le délai partagé et le recul après erreur depuis les fonctions réelles du sketch :
+Les tests de régression exécutent le formatage, la validation des réponses JSON, le calcul de l’âge, le délai partagé et le recul après erreur en compilant les modules réels du firmware :
 
 ```bash
-python3 tests/crypto_regression.py /chemin/vers/ArduinoJson
-python3 tests/clock_regression.py /chemin/vers/ArduinoJson
+python3 tests/run.py
+# Ou avec une copie locale de la bibliothèque :
+python3 tests/run.py --arduinojson /chemin/vers/ArduinoJson
 ```
 
-Les tests du cadran couvrent aussi les changements d’heure en Suisse, les décalages fractionnaires, les fuseaux de l’hémisphère sud, le fonctionnement sans écran météo et l’expiration du décalage de secours.
+Les tests de configuration couvrent les types invalides, la compatibilité des clés historiques, les doublons et les durées bornées. Ceux du lecteur GIF et du bouton couvrent les erreurs de décodage, la dernière image et les rebonds. Les tests du cadran couvrent aussi les changements d’heure en Suisse, les décalages fractionnaires, les fuseaux de l’hémisphère sud, le fonctionnement sans écran météo et l’expiration du décalage de secours.
 
 Ils nécessitent `g++`, Python et ArduinoJson 7. Aucun accès réseau ni matériel n’est utilisé.
 
