@@ -6,5 +6,6 @@
   "lieu": "Berne",
   "animetedGif": 5,
   "displayMeteo": 30,
-  "displayBitcoin": 30
+  "displayBitcoin": 30,
+  "displayEthereum": 30
 }

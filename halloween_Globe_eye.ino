@@ -54,14 +54,16 @@ const uint32_t METEO_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
 const char* CONFIG_PATH = "/config.json";
 
 // ============================================================
-// Bitcoin (CoinGecko, HTTPS)
+// Cryptomonnaies (CoinGecko, HTTPS)
 // ============================================================
 
 const uint32_t BITCOIN_DUREE_MS = 30000;      // Affichage par defaut.
-const uint32_t BITCOIN_REFRESH_MS = 15000;    // Rafraichissement "live".
-const uint32_t BITCOIN_CACHE_MAX_MS = 300000; // 5 min sans nouvel appel.
-const uint32_t BITCOIN_MAX_AGE_MS = 900000;   // 15 min maximum pour afficher.
-const uint32_t BITCOIN_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
+const uint32_t ETHEREUM_DUREE_MS = 30000;     // Affichage par defaut.
+const uint32_t CRYPTO_REFRESH_MS = 15000;     // Rafraichissement "live".
+const uint32_t CRYPTO_CACHE_MAX_MS = 300000;  // 5 min sans nouvel appel.
+const uint32_t CRYPTO_MAX_AGE_MS = 900000;    // 15 min maximum pour afficher.
+const uint32_t CRYPTO_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
+const uint16_t COULEUR_ETHEREUM = 0x63FD;     // Bleu Ethereum.
 
 // Racines ISRG (Let's Encrypt) utilisees par api.coingecko.com.
 static const char CA_ISRG[] =
@@ -169,6 +171,7 @@ struct Configuration {
   uint8_t bouclesParGif = GIF_LOOPS_PER_FILE;
   uint32_t dureeMeteoMs = METEO_DUREE_MS;
   uint32_t dureeBitcoinMs = BITCOIN_DUREE_MS;
+  uint32_t dureeEthereumMs = ETHEREUM_DUREE_MS;
 };
 
 Configuration config;
@@ -188,18 +191,41 @@ Meteo meteo;
 uint8_t echecsMeteo = 0;
 uint32_t meteoProchaineTentativeMs = 0;
 
-struct Bitcoin {
-  bool valide = false;
-  float chf = 0.0f;
-  float usd = 0.0f;
-  float variation24h = 0.0f;
-  uint32_t recuMs = 0;
+struct Crypto {
+  const char* id;
+  const char* nom;
+  const char* symbole;
+  uint16_t couleur;
+  bool valide;
+  float chf;
+  float usd;
+  float variation24h;
+  uint32_t recuMs;
+  uint8_t echecs;
+  uint32_t prochaineTentativeMs;
+
+  Crypto(
+    const char* identifiant,
+    const char* nomAffiche,
+    const char* symboleAffiche,
+    uint16_t couleurAffichee
+  )
+    : id(identifiant),
+      nom(nomAffiche),
+      symbole(symboleAffiche),
+      couleur(couleurAffichee),
+      valide(false),
+      chf(0.0f),
+      usd(0.0f),
+      variation24h(0.0f),
+      recuMs(0),
+      echecs(0),
+      prochaineTentativeMs(0) {
+  }
 };
 
-Bitcoin bitcoin;
-
-uint8_t echecsBitcoin = 0;
-uint32_t bitcoinProchaineTentativeMs = 0;
+Crypto cryptoBitcoin("bitcoin", "BITCOIN", "B", GC9A01A_ORANGE);
+Crypto cryptoEthereum("ethereum", "ETHEREUM", "E", COULEUR_ETHEREUM);
 
 // Le GC9A01 fait 240 pixels de large.
 uint16_t lignePixels[240];
@@ -383,6 +409,21 @@ bool chargerConfiguration() {
     bitcoinSecondes = 3600;
   }
 
+  // Duree d'affichage de l'ethereum, en secondes.
+  long ethereumSecondes = ETHEREUM_DUREE_MS / 1000;
+
+  if (!doc["displayEthereum"].isNull()) {
+    ethereumSecondes = doc["displayEthereum"].as<long>();
+  }
+
+  if (ethereumSecondes < 0) {
+    ethereumSecondes = 0;
+  }
+
+  if (ethereumSecondes > 3600) {
+    ethereumSecondes = 3600;
+  }
+
   strlcpy(config.ssid, ssid, sizeof(config.ssid));
   strlcpy(config.motDePasse, motDePasse, sizeof(config.motDePasse));
   strlcpy(config.lieu, lieu, sizeof(config.lieu));
@@ -392,6 +433,7 @@ bool chargerConfiguration() {
   config.bouclesParGif = static_cast<uint8_t>(boucles);
   config.dureeMeteoMs = static_cast<uint32_t>(meteoSecondes) * 1000;
   config.dureeBitcoinMs = static_cast<uint32_t>(bitcoinSecondes) * 1000;
+  config.dureeEthereumMs = static_cast<uint32_t>(ethereumSecondes) * 1000;
   config.wifiConfiguree = (config.ssid[0] != '\0');
 
   if (config.wifiConfiguree) {
@@ -402,18 +444,21 @@ bool chargerConfiguration() {
 
   Serial.printf(
     "Configuration : lieu=%s, position=%.4f/%.4f, "
-    "boucles=%u, meteo=%u s, bitcoin=%u s, WiFi=%s.\n",
+    "boucles=%u, meteo=%u s, bitcoin=%u s, ethereum=%u s, WiFi=%s.\n",
     config.lieu,
     config.latitude,
     config.longitude,
     static_cast<unsigned int>(config.bouclesParGif),
     static_cast<unsigned int>(config.dureeMeteoMs / 1000),
     static_cast<unsigned int>(config.dureeBitcoinMs / 1000),
+    static_cast<unsigned int>(config.dureeEthereumMs / 1000),
     config.wifiConfiguree ? "configure" : "absent"
   );
 
   if (!config.wifiConfiguree) {
-    Serial.println("ATTENTION : wifi_ssid vide, meteo desactivee.");
+    Serial.println(
+      "ATTENTION : wifi_ssid vide, fenetres d'informations desactivees."
+    );
   }
 
   return true;
@@ -932,7 +977,7 @@ void afficherMeteoTransition() {
 }
 
 // ============================================================
-// Bitcoin (CoinGecko)
+// Cryptomonnaies (CoinGecko)
 // ============================================================
 
 bool heureSynchronisee() {
@@ -986,7 +1031,7 @@ void formaterMontant(float valeur, char* sortie, size_t taille) {
   sortie[position] = '\0';
 }
 
-bool recupererBitcoin() {
+bool recupererCrypto(Crypto& crypto) {
   if (!assurerWiFi(5000)) {
     return false;
   }
@@ -1002,20 +1047,33 @@ bool recupererBitcoin() {
   http.setConnectTimeout(8000);
   http.setTimeout(8000);
 
-  const char* url =
+  char url[160];
+
+  snprintf(
+    url,
+    sizeof(url),
     "https://api.coingecko.com/api/v3/simple/price"
-    "?ids=bitcoin&vs_currencies=chf,usd"
-    "&include_24hr_change=true";
+    "?ids=%s&vs_currencies=chf,usd"
+    "&include_24hr_change=true",
+    crypto.id
+  );
 
   if (!http.begin(client, url)) {
-    Serial.println("Bitcoin : impossible de preparer la requete.");
+    Serial.printf(
+      "%s : impossible de preparer la requete.\n",
+      crypto.nom
+    );
     return false;
   }
 
   int codeHTTP = http.GET();
 
   if (codeHTTP != HTTP_CODE_OK) {
-    Serial.printf("Bitcoin : echec HTTP (%d).\n", codeHTTP);
+    Serial.printf(
+      "%s : echec HTTP (%d).\n",
+      crypto.nom,
+      codeHTTP
+    );
     http.end();
     return false;
   }
@@ -1033,56 +1091,61 @@ bool recupererBitcoin() {
 
   if (erreur) {
     Serial.printf(
-      "Bitcoin : reponse JSON invalide (%s).\n",
+      "%s : reponse JSON invalide (%s).\n",
+      crypto.nom,
       erreur.c_str()
     );
     return false;
   }
 
-  JsonObject b = doc["bitcoin"];
+  JsonObject b = doc[crypto.id];
 
   if (b.isNull() || b["chf"].isNull() || b["usd"].isNull()) {
-    Serial.println("Bitcoin : donnees absentes de la reponse.");
+    Serial.printf(
+      "%s : donnees absentes de la reponse.\n",
+      crypto.nom
+    );
     return false;
   }
 
-  bitcoin.chf = b["chf"].as<float>();
-  bitcoin.usd = b["usd"].as<float>();
-  bitcoin.variation24h = b["chf_24h_change"] | 0.0f;
-  bitcoin.recuMs = millis();
-  bitcoin.valide = true;
+  crypto.chf = b["chf"].as<float>();
+  crypto.usd = b["usd"].as<float>();
+  crypto.variation24h = b["chf_24h_change"] | 0.0f;
+  crypto.recuMs = millis();
+  crypto.valide = true;
 
   Serial.printf(
-    "Bitcoin : %.0f CHF / %.0f USD (%.2f %% sur 24 h).\n",
-    bitcoin.chf,
-    bitcoin.usd,
-    bitcoin.variation24h
+    "%s : %.0f CHF / %.0f USD (%.2f %% sur 24 h).\n",
+    crypto.nom,
+    crypto.chf,
+    crypto.usd,
+    crypto.variation24h
   );
 
   return true;
 }
 
-void afficherBitcoin() {
+void afficherCrypto(Crypto& crypto) {
   tft.fillScreen(GC9A01A_BLACK);
   tft.setTextWrap(false);
 
-  afficherTexteCentre("BITCOIN", 14, 1, GC9A01A_ORANGE);
+  afficherTexteCentre(crypto.nom, 14, 1, crypto.couleur);
 
-  // Logo simplifie : disque orange avec un B.
-  tft.fillCircle(120, 74, 18, GC9A01A_ORANGE);
+  // Logo simplifie : disque colore avec l'initiale du symbole.
+  tft.fillCircle(120, 74, 18, crypto.couleur);
   tft.setTextColor(GC9A01A_BLACK);
   tft.setTextSize(3);
   tft.setCursor(111, 62);
-  tft.print("B");
+  tft.print(crypto.symbole);
 
   char montant[24];
   char texte[40];
 
-  formaterMontant(bitcoin.chf, montant, sizeof(montant));
+  formaterMontant(crypto.chf, montant, sizeof(montant));
   snprintf(texte, sizeof(texte), "%s CHF", montant);
   afficherTexteCentre(texte, 100, 3, GC9A01A_WHITE);
 
-  formaterMontant(bitcoin.usd, montant, sizeof(montant));
+  formaterMontant(crypto.usd, montant, sizeof(montant));
   snprintf(texte, sizeof(texte), "~ %s USD", montant);
   afficherTexteCentre(texte, 138, 1, GC9A01A_LIGHTGREY);
 
@@ -1090,88 +1153,99 @@ void afficherBitcoin() {
     texte,
     sizeof(texte),
     "24 h : %+.2f %%",
-    bitcoin.variation24h
+    crypto.variation24h
   );
   afficherTexteCentre(
     texte,
     158,
     1,
-    bitcoin.variation24h >= 0.0f ? GC9A01A_GREEN : GC9A01A_RED
+    crypto.variation24h >= 0.0f ? GC9A01A_GREEN : GC9A01A_RED
   );
 
-  afficherTexteCentre("LIVE", 182, 1, GC9A01A_ORANGE);
+  afficherTexteCentre("LIVE", 182, 1, crypto.couleur);
 }
 
-bool bitcoinDisponible() {
-  return bitcoin.valide &&
-         (millis() - bitcoin.recuMs) <= BITCOIN_MAX_AGE_MS;
+bool cryptoDisponible(Crypto& crypto) {
+  return crypto.valide &&
+         (millis() - crypto.recuMs) <= CRYPTO_MAX_AGE_MS;
 }
 
-// Affiche le bitcoin pendant displayBitcoin secondes, avec rafraichissement
-// du cours toutes les BITCOIN_REFRESH_MS millisecondes.
-void afficherBitcoinTransition() {
+// Affiche une cryptomonnaie pendant dureeMs, avec rafraichissement
+// du cours toutes les CRYPTO_REFRESH_MS millisecondes.
+void afficherCryptoTransition(Crypto& crypto, uint32_t dureeMs) {
   if (!config.wifiConfiguree) {
     return;
   }
 
-  if (config.dureeBitcoinMs == 0) {
-    Serial.println("Bitcoin : affichage desactive (displayBitcoin=0).");
+  if (dureeMs == 0) {
+    Serial.printf(
+      "%s : affichage desactive.\n",
+      crypto.nom
+    );
     return;
   }
 
-  if ((int32_t)(millis() - bitcoinProchaineTentativeMs) < 0) {
+  if ((int32_t)(millis() - crypto.prochaineTentativeMs) < 0) {
     return;
   }
 
-  bool cacheFrais = bitcoin.valide &&
-                    (millis() - bitcoin.recuMs) <= BITCOIN_CACHE_MAX_MS;
+  bool cacheFrais = crypto.valide &&
+                    (millis() - crypto.recuMs) <= CRYPTO_CACHE_MAX_MS;
 
   if (!cacheFrais) {
-    recupererBitcoin();
+    recupererCrypto(crypto);
   }
 
-  if (!bitcoinDisponible()) {
-    Serial.println("Bitcoin indisponible : affichage ignore.");
+  if (!cryptoDisponible(crypto)) {
+    Serial.printf(
+      "%s indisponible : affichage ignore.\n",
+      crypto.nom
+    );
 
-    echecsBitcoin++;
+    crypto.echecs++;
 
-    if (echecsBitcoin >= 3) {
-      echecsBitcoin = 0;
-      bitcoinProchaineTentativeMs =
-        millis() + BITCOIN_RETRY_DELAY_MS;
-      Serial.println(
-        "Bitcoin : pause de 10 minutes apres 3 echecs."
+    if (crypto.echecs >= 3) {
+      crypto.echecs = 0;
+      crypto.prochaineTentativeMs =
+        millis() + CRYPTO_RETRY_DELAY_MS;
+      Serial.printf(
+        "%s : pause de 10 minutes apres 3 echecs.\n",
+        crypto.nom
       );
     }
 
     return;
   }
 
-  echecsBitcoin = 0;
+  crypto.echecs = 0;
 
   Serial.printf(
-    "Bitcoin affiche pendant %u secondes (%.0f CHF).\n",
-    (unsigned int)(config.dureeBitcoinMs / 1000),
-    bitcoin.chf
+    "%s affiche pendant %u secondes (%.0f CHF).\n",
+    crypto.nom,
+    (unsigned int)(dureeMs / 1000),
+    crypto.chf
   );
 
-  afficherBitcoin();
+  afficherCrypto(crypto);
 
-  uint32_t fin = millis() + config.dureeBitcoinMs;
-  uint32_t prochaineMaj = millis() + BITCOIN_REFRESH_MS;
+  uint32_t fin = millis() + dureeMs;
+  uint32_t prochaineMaj = millis() + CRYPTO_REFRESH_MS;
 
   while ((int32_t)(millis() - fin) < 0) {
     if (boutonTactilePresse()) {
-      Serial.println("Bouton tactile : fin du bitcoin.");
+      Serial.printf(
+        "Bouton tactile : fin de %s.\n",
+        crypto.nom
+      );
       return;
     }
 
     if ((int32_t)(millis() - prochaineMaj) >= 0) {
-      if (recupererBitcoin()) {
-        afficherBitcoin();
+      if (recupererCrypto(crypto)) {
+        afficherCrypto(crypto);
       }
 
-      prochaineMaj = millis() + BITCOIN_REFRESH_MS;
+      prochaineMaj = millis() + CRYPTO_REFRESH_MS;
     }
 
     delay(TOUCH_POLL_MS);
@@ -1482,9 +1556,10 @@ void loop() {
         (unsigned int)bouclesGIF
       );
 
-      // Fenetre Bitcoin puis meteo entre deux GIF ; chaque fenetre peut
-      // etre ecourtee par un appui tactile.
-      afficherBitcoinTransition();
+      // Fenetres crypto (Bitcoin puis Ethereum) puis meteo entre deux GIF ;
+      // chaque fenetre peut etre ecourtee par un appui tactile.
+      afficherCryptoTransition(cryptoBitcoin, config.dureeBitcoinMs);
+      afficherCryptoTransition(cryptoEthereum, config.dureeEthereumMs);
       afficherMeteoTransition();
 
       afficherGIFSuivant();
