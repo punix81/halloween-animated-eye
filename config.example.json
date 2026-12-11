@@ -3,5 +3,7 @@
   "wifi_password": "MonMotDePasse",
   "latitude": 46.9480,
   "longitude": 7.4474,
-  "lieu": "Berne"
+  "lieu": "Berne",
+  "animetedGif": 5,
+  "displayMeteo": 30
 }

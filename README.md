@@ -128,23 +128,23 @@ Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléverseme
 
 `GIF_RESTART_DELAY_MS` contrôle la petite pause entre la dernière image du GIF et son redémarrage. La valeur `10` garde une boucle quasiment continue.
 
-`GIF_LOOPS_PER_FILE` contrôle le nombre de lectures complètes d’un GIF avant le passage automatique au suivant (`5` par défaut).
+`GIF_LOOPS_PER_FILE` est la valeur par défaut du nombre de lectures complètes d’un GIF avant le passage automatique au suivant. Elle est remplacée par le paramètre `animetedGif` de `/config.json` (`5` par défaut).
 
-`METEO_DUREE_MS` contrôle la durée d’affichage de la météo entre deux GIF (`30000 ms`, soit 30 secondes).
+`METEO_DUREE_MS` est la valeur par défaut de la durée d’affichage de la météo entre deux GIF (`30000 ms`, soit 30 secondes). Elle est remplacée par le paramètre `displayMeteo` de `/config.json`.
 
 ## Défilement des GIF
 
-Chaque GIF est joué entièrement `GIF_LOOPS_PER_FILE` fois (`5` par défaut) avant que le sketch ne passe automatiquement au suivant. Après le dernier fichier, la liste reprend au premier.
+Chaque GIF est joué entièrement le nombre de fois défini par `animetedGif` dans `/config.json` (`5` par défaut) avant que le sketch ne passe automatiquement au suivant. Après le dernier fichier, la liste reprend au premier.
 
 Un appui sur le bouton tactile passe immédiatement au GIF suivant et remet le compteur de lectures à zéro.
 
 ## Météo et WiFi
 
-La météo est récupérée auprès d’**Open-Meteo** (gratuit, sans clé) et affichée pendant **30 secondes** entre deux GIF, c’est-à-dire après les 5 lectures d’un GIF et avant de démarrer le suivant. Un appui sur le bouton tactile écourte l’affichage et passe immédiatement au GIF suivant.
+La météo est récupérée auprès d’**Open-Meteo** (gratuit, sans clé) et affichée entre deux GIF. La durée d’affichage et le nombre de lectures par GIF sont configurables dans `/config.json` (`30 s` et `5` lectures par défaut). Un appui sur le bouton tactile écourte l’affichage et passe immédiatement au GIF suivant.
 
 ### Fichier `/config.json`
 
-Le WiFi et la localisation sont lus au démarrage depuis un fichier `config.json` placé **à la racine de la carte microSD** :
+Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depuis un fichier `config.json` placé **à la racine de la carte microSD** :
 
 ```json
 {
@@ -152,17 +152,21 @@ Le WiFi et la localisation sont lus au démarrage depuis un fichier `config.json
   "wifi_password": "MonMotDePasse",
   "latitude": 46.9480,
   "longitude": 7.4474,
-  "lieu": "Berne"
+  "lieu": "Berne",
+  "animetedGif": 5,
+  "displayMeteo": 30
 }
 ```
 
 - `wifi_ssid` / `wifi_password` : réseau WiFi **2,4 GHz** (l’ESP32-S2 ne gère pas le 5 GHz).
 - `latitude` / `longitude` : coordonnées du lieu (entre -90 et 90 / -180 et 180).
 - `lieu` : texte affiché en haut de l’écran (24 caractères maximum).
+- `animetedGif` : nombre de lectures complètes d’un GIF avant de passer au suivant (`1` à `255`, défaut `5`). L’alias `animatedGif` est aussi accepté.
+- `displayMeteo` : durée d’affichage de la météo en secondes (`0` à `3600`, défaut `30`). `0` désactive l’affichage de la météo.
 
 Un modèle est fourni dans le dépôt : `config.example.json`. Copiez-le sous le nom `config.json` à la racine de la carte SD, puis adaptez les valeurs. Ce fichier n’est pas versionné par git.
 
-Si `config.json` est absent ou invalide, le sketch continue à afficher les GIF normalement et la météo est simplement désactivée (message dans le moniteur série).
+Si `config.json` est absent ou invalide, le sketch continue à afficher les GIF normalement et la météo est simplement désactivée (message dans le moniteur série). Les valeurs hors limites sont ramenées dans les plages autorisées.
 
 ### Affichage
 
@@ -254,7 +258,7 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 
 ### Le GIF ne passe pas au suivant automatiquement
 
-- Vérifier `GIF_LOOPS_PER_FILE` (`5` par défaut).
+- Vérifier `animetedGif` dans `/config.json` (`5` par défaut).
 - Le passage n’a lieu qu’à la fin d’une lecture complète du GIF ; un GIF long peut mettre du temps.
 - Un appui sur le bouton tactile force immédiatement le passage au suivant.
 
@@ -263,9 +267,11 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Vérifier que `/config.json` est à la racine de la carte microSD, avec `wifi_ssid`, `latitude` et `longitude`.
 - Vérifier que le réseau WiFi est en **2,4 GHz** et que le signal porte à l’emplacement du montage.
 - Consulter le moniteur série : `Configuration chargee`, `WiFi connecte`, `Meteo : ...`.
-- La météo n’apparaît qu’entre deux GIF, après les 5 lectures d’un GIF.
+- Vérifier que `displayMeteo` est supérieur à `0` dans `/config.json` (`0` désactive l’affichage).
+- La météo n’apparaît qu’entre deux GIF, après `animetedGif` lectures d’un GIF.
 - Un appui sur le bouton tactile passe au GIF suivant sans attendre la météo.
 - Vérifier que `config.json` est un JSON valide (virgules, guillemets, pas de commentaires).
+- Si le log indique `EmptyInput`, le fichier est vide : recopiez son contenu depuis `config.example.json`.
 
 ### Écran noir
 
@@ -287,8 +293,8 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Tous les GIF de la racine sont détectés au démarrage et triés alphabétiquement.
 - Le bouton TTP223 est lu en digital avec un anti-rebond de `60 ms`.
 - Le délai entre deux images est géré par le sketch pour rester réactif au bouton tactile.
-- Chaque GIF est relancé à la fin de chaque lecture ; après `GIF_LOOPS_PER_FILE` lectures, la météo s’affiche `30 s` puis le GIF suivant démarre.
-- La configuration WiFi et la position sont lues dans `/config.json` sur la carte SD au démarrage.
+- Chaque GIF est relancé à la fin de chaque lecture ; après `animetedGif` lectures, la météo s’affiche pendant `displayMeteo` secondes puis le GIF suivant démarre.
+- La configuration WiFi, la position, le nombre de lectures par GIF et la durée météo sont lus dans `/config.json` sur la carte SD au démarrage.
 - La météo provient d’Open-Meteo en HTTP (données publiques, aucune clé ni donnée personnelle envoyée) et est mise en cache 10 minutes.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
 

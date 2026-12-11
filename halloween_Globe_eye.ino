@@ -106,9 +106,12 @@ struct Configuration {
   float latitude = 0.0f;
   float longitude = 0.0f;
   char lieu[24] = "Position";
+  uint8_t bouclesParGif = GIF_LOOPS_PER_FILE;
+  uint32_t dureeMeteoMs = METEO_DUREE_MS;
 };
 
 Configuration config;
+char configErreur[80] = "non chargee";
 
 struct Meteo {
   bool valide = false;
@@ -195,6 +198,7 @@ bool chargerConfiguration() {
   File fichier = SD.open(CONFIG_PATH, FILE_READ);
 
   if (!fichier) {
+    strlcpy(configErreur, "fichier introuvable", sizeof(configErreur));
     Serial.println(
       "ATTENTION : /config.json introuvable, meteo desactivee."
     );
@@ -211,6 +215,12 @@ bool chargerConfiguration() {
   fichier.close();
 
   if (erreur) {
+    snprintf(
+      configErreur,
+      sizeof(configErreur),
+      "JSON invalide (%s)",
+      erreur.c_str()
+    );
     Serial.printf(
       "ERREUR : /config.json invalide (%s), meteo desactivee.\n",
       erreur.c_str()
@@ -219,6 +229,11 @@ bool chargerConfiguration() {
   }
 
   if (doc["latitude"].isNull() || doc["longitude"].isNull()) {
+    strlcpy(
+      configErreur,
+      "latitude/longitude absentes",
+      sizeof(configErreur)
+    );
     Serial.println(
       "ERREUR : latitude/longitude absentes de /config.json."
     );
@@ -230,6 +245,11 @@ bool chargerConfiguration() {
 
   if (latitude < -90.0f || latitude > 90.0f ||
       longitude < -180.0f || longitude > 180.0f) {
+    strlcpy(
+      configErreur,
+      "coordonnees hors limites",
+      sizeof(configErreur)
+    );
     Serial.println(
       "ERREUR : coordonnees hors limites dans /config.json."
     );
@@ -240,19 +260,64 @@ bool chargerConfiguration() {
   const char* motDePasse = doc["wifi_password"] | "";
   const char* lieu = doc["lieu"] | "Position";
 
+  // Nombre de lectures completes par GIF.
+  // Cle principale : "animetedGif" (nom choisi dans le projet).
+  // Alias accepte : "animatedGif".
+  long boucles = GIF_LOOPS_PER_FILE;
+
+  if (!doc["animetedGif"].isNull()) {
+    boucles = doc["animetedGif"].as<long>();
+  } else if (!doc["animatedGif"].isNull()) {
+    boucles = doc["animatedGif"].as<long>();
+  }
+
+  if (boucles < 1) {
+    boucles = 1;
+  }
+
+  if (boucles > 255) {
+    boucles = 255;
+  }
+
+  // Duree d'affichage de la meteo, en secondes.
+  long meteoSecondes = METEO_DUREE_MS / 1000;
+
+  if (!doc["displayMeteo"].isNull()) {
+    meteoSecondes = doc["displayMeteo"].as<long>();
+  }
+
+  if (meteoSecondes < 0) {
+    meteoSecondes = 0;
+  }
+
+  if (meteoSecondes > 3600) {
+    meteoSecondes = 3600;
+  }
+
   strlcpy(config.ssid, ssid, sizeof(config.ssid));
   strlcpy(config.motDePasse, motDePasse, sizeof(config.motDePasse));
   strlcpy(config.lieu, lieu, sizeof(config.lieu));
 
   config.latitude = latitude;
   config.longitude = longitude;
+  config.bouclesParGif = static_cast<uint8_t>(boucles);
+  config.dureeMeteoMs = static_cast<uint32_t>(meteoSecondes) * 1000;
   config.wifiConfiguree = (config.ssid[0] != '\0');
 
+  if (config.wifiConfiguree) {
+    strlcpy(configErreur, "ok", sizeof(configErreur));
+  } else {
+    strlcpy(configErreur, "wifi_ssid vide", sizeof(configErreur));
+  }
+
   Serial.printf(
-    "Configuration : lieu=%s, position=%.4f/%.4f, WiFi=%s.\n",
+    "Configuration : lieu=%s, position=%.4f/%.4f, "
+    "boucles=%u, meteo=%u s, WiFi=%s.\n",
     config.lieu,
     config.latitude,
     config.longitude,
+    static_cast<unsigned int>(config.bouclesParGif),
+    static_cast<unsigned int>(config.dureeMeteoMs / 1000),
     config.wifiConfiguree ? "configure" : "absent"
   );
 
@@ -702,10 +767,27 @@ bool meteoDisponible() {
          (millis() - meteo.recuMs) <= METEO_MAX_AGE_MS;
 }
 
-// Affiche la meteo pendant METEO_DUREE_MS entre deux GIF.
+// Affiche la meteo pendant la duree configuree (displayMeteo) entre deux GIF.
 // Un appui sur le bouton tactile ecourte l'attente.
 void afficherMeteoTransition() {
+  Serial.printf(
+    "Meteo : transition (config=%s : %s, lat=%.4f, lon=%.4f, wifi=%d).\n",
+    config.wifiConfiguree ? "ok" : "absente",
+    configErreur,
+    config.latitude,
+    config.longitude,
+    static_cast<int>(WiFi.status())
+  );
+
   if (!config.wifiConfiguree) {
+    Serial.println(
+      "Meteo : /config.json absent, invalide ou wifi_ssid vide."
+    );
+    return;
+  }
+
+  if (config.dureeMeteoMs == 0) {
+    Serial.println("Meteo : affichage desactive (displayMeteo=0).");
     return;
   }
 
@@ -741,12 +823,12 @@ void afficherMeteoTransition() {
 
   Serial.printf(
     "Meteo affichee pendant %u secondes.\n",
-    (unsigned int)(METEO_DUREE_MS / 1000)
+    (unsigned int)(config.dureeMeteoMs / 1000)
   );
 
   afficherMeteo();
 
-  uint32_t fin = millis() + METEO_DUREE_MS;
+  uint32_t fin = millis() + config.dureeMeteoMs;
 
   while ((int32_t)(millis() - fin) < 0) {
     if (boutonTactilePresse()) {
@@ -1055,14 +1137,14 @@ void loop() {
     bouclesGIF++;
 
     // Le GIF a ete joue entierement : passer au suivant apres
-    // GIF_LOOPS_PER_FILE lectures, sinon le relancer.
-    if (bouclesGIF >= GIF_LOOPS_PER_FILE) {
+    // le nombre de lectures configure (animetedGif), sinon le relancer.
+    if (bouclesGIF >= config.bouclesParGif) {
       Serial.printf(
         "%u lectures terminees : passage automatique au GIF suivant.\n",
         (unsigned int)bouclesGIF
       );
 
-      // Meteo entre deux GIF (30 s, ecourtee par un appui tactile).
+      // Meteo entre deux GIF, ecourtee par un appui tactile.
       afficherMeteoTransition();
 
       afficherGIFSuivant();
@@ -1072,7 +1154,7 @@ void loop() {
     Serial.printf(
       "Lecture %u/%u terminee, redemarrage du GIF.\n",
       (unsigned int)bouclesGIF,
-      (unsigned int)GIF_LOOPS_PER_FILE
+      (unsigned int)config.bouclesParGif
     );
 
     delay(GIF_RESTART_DELAY_MS);
