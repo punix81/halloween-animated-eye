@@ -4,8 +4,10 @@
 #include <Adafruit_GC9A01A.h>
 #include <AnimatedGIF.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
+#include <time.h>
 
 // ============================================================
 // Bus SPI materiel partage
@@ -50,6 +52,64 @@ const uint32_t METEO_CACHE_MAX_MS = 600000;  // 10 min sans nouvel appel.
 const uint32_t METEO_MAX_AGE_MS = 3600000;   // 1 h maximum pour afficher.
 const uint32_t METEO_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
 const char* CONFIG_PATH = "/config.json";
+
+// ============================================================
+// Bitcoin (CoinGecko, HTTPS)
+// ============================================================
+
+const uint32_t BITCOIN_DUREE_MS = 30000;      // Affichage par defaut.
+const uint32_t BITCOIN_REFRESH_MS = 15000;    // Rafraichissement "live".
+const uint32_t BITCOIN_CACHE_MAX_MS = 300000; // 5 min sans nouvel appel.
+const uint32_t BITCOIN_MAX_AGE_MS = 900000;   // 15 min maximum pour afficher.
+const uint32_t BITCOIN_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
+
+// Racines ISRG (Let's Encrypt) utilisees par api.coingecko.com.
+static const char CA_ISRG[] =
+  "-----BEGIN CERTIFICATE-----\n"
+  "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\n"
+  "-----END CERTIFICATE-----\n"
+  "-----BEGIN CERTIFICATE-----\n"
+  "MIICGzCCAaGgAwIBAgIQQdKd0XLq7qeAwSxs6S+HUjAKBggqhkjOPQQDAzBPMQsw\n"
+  "CQYDVQQGEwJVUzEpMCcGA1UEChMgSW50ZXJuZXQgU2VjdXJpdHkgUmVzZWFyY2gg\n"
+  "R3JvdXAxFTATBgNVBAMTDElTUkcgUm9vdCBYMjAeFw0yMDA5MDQwMDAwMDBaFw00\n"
+  "MDA5MTcxNjAwMDBaME8xCzAJBgNVBAYTAlVTMSkwJwYDVQQKEyBJbnRlcm5ldCBT\n"
+  "ZWN1cml0eSBSZXNlYXJjaCBHcm91cDEVMBMGA1UEAxMMSVNSRyBSb290IFgyMHYw\n"
+  "EAYHKoZIzj0CAQYFK4EEACIDYgAEzZvVn4CDCuwJSvMWSj5cz3es3mcFDR0HttwW\n"
+  "+1qLFNvicWDEukWVEYmO6gbf9yoWHKS5xcUy4APgHoIYOIvXRdgKam7mAHf7AlF9\n"
+  "ItgKbppbd9/w+kHsOdx1ymgHDB/qo0IwQDAOBgNVHQ8BAf8EBAMCAQYwDwYDVR0T\n"
+  "AQH/BAUwAwEB/zAdBgNVHQ4EFgQUfEKWrt5LSDv6kviejM9ti6lyN5UwCgYIKoZI\n"
+  "zj0EAwMDaAAwZQIwe3lORlCEwkSHRhtFcP9Ymd70/aTSVaYgLXTWNLxBo1BfASdW\n"
+  "tL4ndQavEi51mI38AjEAi/V3bNTIZargCyzuFJ0nN6T5U6VR5CmD1/iQMVtCnwr1\n"
+  "/q4AaOeMSQ+2b1tbFfLn\n"
+  "-----END CERTIFICATE-----\n";
 
 // ============================================================
 // Bouton tactile TTP223 sur GPIO6
@@ -108,6 +168,7 @@ struct Configuration {
   char lieu[24] = "Position";
   uint8_t bouclesParGif = GIF_LOOPS_PER_FILE;
   uint32_t dureeMeteoMs = METEO_DUREE_MS;
+  uint32_t dureeBitcoinMs = BITCOIN_DUREE_MS;
 };
 
 Configuration config;
@@ -126,6 +187,19 @@ Meteo meteo;
 // Backoff en cas d'echecs repetes (WiFi absent, API injoignable).
 uint8_t echecsMeteo = 0;
 uint32_t meteoProchaineTentativeMs = 0;
+
+struct Bitcoin {
+  bool valide = false;
+  float chf = 0.0f;
+  float usd = 0.0f;
+  float variation24h = 0.0f;
+  uint32_t recuMs = 0;
+};
+
+Bitcoin bitcoin;
+
+uint8_t echecsBitcoin = 0;
+uint32_t bitcoinProchaineTentativeMs = 0;
 
 // Le GC9A01 fait 240 pixels de large.
 uint16_t lignePixels[240];
@@ -294,6 +368,21 @@ bool chargerConfiguration() {
     meteoSecondes = 3600;
   }
 
+  // Duree d'affichage du bitcoin, en secondes.
+  long bitcoinSecondes = BITCOIN_DUREE_MS / 1000;
+
+  if (!doc["displayBitcoin"].isNull()) {
+    bitcoinSecondes = doc["displayBitcoin"].as<long>();
+  }
+
+  if (bitcoinSecondes < 0) {
+    bitcoinSecondes = 0;
+  }
+
+  if (bitcoinSecondes > 3600) {
+    bitcoinSecondes = 3600;
+  }
+
   strlcpy(config.ssid, ssid, sizeof(config.ssid));
   strlcpy(config.motDePasse, motDePasse, sizeof(config.motDePasse));
   strlcpy(config.lieu, lieu, sizeof(config.lieu));
@@ -302,6 +391,7 @@ bool chargerConfiguration() {
   config.longitude = longitude;
   config.bouclesParGif = static_cast<uint8_t>(boucles);
   config.dureeMeteoMs = static_cast<uint32_t>(meteoSecondes) * 1000;
+  config.dureeBitcoinMs = static_cast<uint32_t>(bitcoinSecondes) * 1000;
   config.wifiConfiguree = (config.ssid[0] != '\0');
 
   if (config.wifiConfiguree) {
@@ -312,12 +402,13 @@ bool chargerConfiguration() {
 
   Serial.printf(
     "Configuration : lieu=%s, position=%.4f/%.4f, "
-    "boucles=%u, meteo=%u s, WiFi=%s.\n",
+    "boucles=%u, meteo=%u s, bitcoin=%u s, WiFi=%s.\n",
     config.lieu,
     config.latitude,
     config.longitude,
     static_cast<unsigned int>(config.bouclesParGif),
     static_cast<unsigned int>(config.dureeMeteoMs / 1000),
+    static_cast<unsigned int>(config.dureeBitcoinMs / 1000),
     config.wifiConfiguree ? "configure" : "absent"
   );
 
@@ -841,6 +932,253 @@ void afficherMeteoTransition() {
 }
 
 // ============================================================
+// Bitcoin (CoinGecko)
+// ============================================================
+
+bool heureSynchronisee() {
+  return time(nullptr) > 1700000000;  // Apres 2023 : heure valide.
+}
+
+bool assurerHeure(uint16_t delaiMaxMs) {
+  if (heureSynchronisee()) {
+    return true;
+  }
+
+  configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+
+  uint32_t debut = millis();
+
+  while (
+    !heureSynchronisee() &&
+    millis() - debut < delaiMaxMs
+  ) {
+    delay(200);
+  }
+
+  if (!heureSynchronisee()) {
+    Serial.println("Heure NTP indisponible (TLS impossible).");
+    return false;
+  }
+
+  Serial.println("Heure NTP synchronisee.");
+  return true;
+}
+
+void formaterMontant(float valeur, char* sortie, size_t taille) {
+  char brut[16];
+  snprintf(brut, sizeof(brut), "%.0f", valeur);
+
+  size_t longueur = strlen(brut);
+  size_t position = 0;
+
+  for (size_t i = 0; i < longueur && position + 1 < taille; i++) {
+    if (i > 0 && ((longueur - i) % 3) == 0) {
+      sortie[position++] = ' ';
+
+      if (position + 1 >= taille) {
+        break;
+      }
+    }
+
+    sortie[position++] = brut[i];
+  }
+
+  sortie[position] = '\0';
+}
+
+bool recupererBitcoin() {
+  if (!assurerWiFi(5000)) {
+    return false;
+  }
+
+  if (!assurerHeure(8000)) {
+    return false;
+  }
+
+  WiFiClientSecure client;
+  client.setCACert(CA_ISRG);
+
+  HTTPClient http;
+  http.setConnectTimeout(8000);
+  http.setTimeout(8000);
+
+  const char* url =
+    "https://api.coingecko.com/api/v3/simple/price"
+    "?ids=bitcoin&vs_currencies=chf,usd"
+    "&include_24hr_change=true";
+
+  if (!http.begin(client, url)) {
+    Serial.println("Bitcoin : impossible de preparer la requete.");
+    return false;
+  }
+
+  int codeHTTP = http.GET();
+
+  if (codeHTTP != HTTP_CODE_OK) {
+    Serial.printf("Bitcoin : echec HTTP (%d).\n", codeHTTP);
+    http.end();
+    return false;
+  }
+
+  String charge = http.getString();
+  http.end();
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument doc;
+#else
+  DynamicJsonDocument doc(1024);
+#endif
+
+  DeserializationError erreur = deserializeJson(doc, charge);
+
+  if (erreur) {
+    Serial.printf(
+      "Bitcoin : reponse JSON invalide (%s).\n",
+      erreur.c_str()
+    );
+    return false;
+  }
+
+  JsonObject b = doc["bitcoin"];
+
+  if (b.isNull() || b["chf"].isNull() || b["usd"].isNull()) {
+    Serial.println("Bitcoin : donnees absentes de la reponse.");
+    return false;
+  }
+
+  bitcoin.chf = b["chf"].as<float>();
+  bitcoin.usd = b["usd"].as<float>();
+  bitcoin.variation24h = b["chf_24h_change"] | 0.0f;
+  bitcoin.recuMs = millis();
+  bitcoin.valide = true;
+
+  Serial.printf(
+    "Bitcoin : %.0f CHF / %.0f USD (%.2f %% sur 24 h).\n",
+    bitcoin.chf,
+    bitcoin.usd,
+    bitcoin.variation24h
+  );
+
+  return true;
+}
+
+void afficherBitcoin() {
+  tft.fillScreen(GC9A01A_BLACK);
+  tft.setTextWrap(false);
+
+  afficherTexteCentre("BITCOIN", 14, 1, GC9A01A_ORANGE);
+
+  // Logo simplifie : disque orange avec un B.
+  tft.fillCircle(120, 74, 18, GC9A01A_ORANGE);
+  tft.setTextColor(GC9A01A_BLACK);
+  tft.setTextSize(3);
+  tft.setCursor(111, 62);
+  tft.print("B");
+
+  char montant[24];
+  char texte[40];
+
+  formaterMontant(bitcoin.chf, montant, sizeof(montant));
+  snprintf(texte, sizeof(texte), "%s CHF", montant);
+  afficherTexteCentre(texte, 100, 3, GC9A01A_WHITE);
+
+  formaterMontant(bitcoin.usd, montant, sizeof(montant));
+  snprintf(texte, sizeof(texte), "~ %s USD", montant);
+  afficherTexteCentre(texte, 138, 1, GC9A01A_LIGHTGREY);
+
+  snprintf(
+    texte,
+    sizeof(texte),
+    "24 h : %+.2f %%",
+    bitcoin.variation24h
+  );
+  afficherTexteCentre(
+    texte,
+    158,
+    1,
+    bitcoin.variation24h >= 0.0f ? GC9A01A_GREEN : GC9A01A_RED
+  );
+
+  afficherTexteCentre("LIVE", 182, 1, GC9A01A_ORANGE);
+}
+
+bool bitcoinDisponible() {
+  return bitcoin.valide &&
+         (millis() - bitcoin.recuMs) <= BITCOIN_MAX_AGE_MS;
+}
+
+// Affiche le bitcoin pendant displayBitcoin secondes, avec rafraichissement
+// du cours toutes les BITCOIN_REFRESH_MS millisecondes.
+void afficherBitcoinTransition() {
+  if (!config.wifiConfiguree) {
+    return;
+  }
+
+  if (config.dureeBitcoinMs == 0) {
+    Serial.println("Bitcoin : affichage desactive (displayBitcoin=0).");
+    return;
+  }
+
+  if ((int32_t)(millis() - bitcoinProchaineTentativeMs) < 0) {
+    return;
+  }
+
+  bool cacheFrais = bitcoin.valide &&
+                    (millis() - bitcoin.recuMs) <= BITCOIN_CACHE_MAX_MS;
+
+  if (!cacheFrais) {
+    recupererBitcoin();
+  }
+
+  if (!bitcoinDisponible()) {
+    Serial.println("Bitcoin indisponible : affichage ignore.");
+
+    echecsBitcoin++;
+
+    if (echecsBitcoin >= 3) {
+      echecsBitcoin = 0;
+      bitcoinProchaineTentativeMs =
+        millis() + BITCOIN_RETRY_DELAY_MS;
+      Serial.println(
+        "Bitcoin : pause de 10 minutes apres 3 echecs."
+      );
+    }
+
+    return;
+  }
+
+  echecsBitcoin = 0;
+
+  Serial.printf(
+    "Bitcoin affiche pendant %u secondes (%.0f CHF).\n",
+    (unsigned int)(config.dureeBitcoinMs / 1000),
+    bitcoin.chf
+  );
+
+  afficherBitcoin();
+
+  uint32_t fin = millis() + config.dureeBitcoinMs;
+  uint32_t prochaineMaj = millis() + BITCOIN_REFRESH_MS;
+
+  while ((int32_t)(millis() - fin) < 0) {
+    if (boutonTactilePresse()) {
+      Serial.println("Bouton tactile : fin du bitcoin.");
+      return;
+    }
+
+    if ((int32_t)(millis() - prochaineMaj) >= 0) {
+      if (recupererBitcoin()) {
+        afficherBitcoin();
+      }
+
+      prochaineMaj = millis() + BITCOIN_REFRESH_MS;
+    }
+
+    delay(TOUCH_POLL_MS);
+  }
+}
+
+// ============================================================
 // Recherche des GIF sur la carte SD
 // ============================================================
 
@@ -1144,7 +1482,9 @@ void loop() {
         (unsigned int)bouclesGIF
       );
 
-      // Meteo entre deux GIF, ecourtee par un appui tactile.
+      // Fenetre Bitcoin puis meteo entre deux GIF ; chaque fenetre peut
+      // etre ecourtee par un appui tactile.
+      afficherBitcoinTransition();
       afficherMeteoTransition();
 
       afficherGIFSuivant();
