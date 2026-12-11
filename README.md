@@ -1,7 +1,7 @@
 # Œil démoniaque Halloween — ESP32-S2 + écran rond GC9A01 + GIF sur microSD
 
 Projet Arduino pour afficher une animation d’œil démoniaque sur un écran rond GC9A01 de 240 × 240 pixels.  
-Les animations sont lues depuis une carte microSD sous forme de fichiers GIF, un bouton tactile permet de passer d’un GIF à l’autre, et des fenêtres d’informations s’affichent entre les GIF : les cours des cryptomonnaies configurées (Bitcoin et Ethereum par défaut) puis la météo locale.
+Les animations sont lues depuis une carte microSD sous forme de fichiers GIF, un bouton tactile permet de passer d’un GIF à l’autre, et des fenêtres d’informations s’affichent entre les GIF : les cours des cryptomonnaies configurées (Bitcoin et Ethereum par défaut) puis la météo et l’heure locales.
 
 ## Aperçu
 
@@ -11,7 +11,7 @@ Le sketch :
 - initialise une carte microSD sur le même bus SPI ;
 - recherche automatiquement tous les fichiers `.gif` à la racine de la carte SD ;
 - décode les GIF avec la bibliothèque `AnimatedGIF` ;
-- joue chaque GIF entièrement `5` fois, puis affiche les fenêtres des cryptomonnaies configurées (Bitcoin et Ethereum par défaut), puis la météo, avant de passer au suivant ;
+- joue chaque GIF entièrement `5` fois, puis affiche les fenêtres des cryptomonnaies configurées (Bitcoin et Ethereum par défaut), puis la météo et un cadran horaire, avant de passer au suivant ;
 - change aussi de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6` ;
 - se connecte au WiFi et récupère la météo avec l’API Open-Meteo (sans clé) et les cours des cryptomonnaies avec CoinGecko (sans clé).
 
@@ -122,6 +122,7 @@ const uint16_t GIF_RESTART_DELAY_MS = 10;
 const uint8_t GIF_LOOPS_PER_FILE = 5;
 const uint16_t TOUCH_DEBOUNCE_MS = 60;
 const uint32_t METEO_DUREE_MS = 30000;
+const uint32_t HEURE_DUREE_MS = 10000;
 const uint32_t CRYPTO_DUREE_MS = 30000;
 const uint32_t CRYPTO_REFRESH_MS = 60000;
 ```
@@ -178,6 +179,7 @@ Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depu
   "lieu": "Berne",
   "animetedGif": 5,
   "displayMeteo": 30,
+  "displayHeure": 10,
   "cryptos": [
     { "id": "bitcoin", "display": 30 },
     { "id": "ethereum", "display": 30 },
@@ -197,6 +199,7 @@ Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depu
 - `lieu` : texte affiché en haut de l’écran (24 caractères maximum).
 - `animetedGif` : nombre de lectures complètes d’un GIF avant de passer au suivant (`1` à `255`, défaut `5`). L’alias `animatedGif` est aussi accepté.
 - `displayMeteo` : durée d’affichage de la météo en secondes (`0` à `3600`, défaut `30`). `0` désactive l’affichage de la météo.
+- `displayHeure` : durée du cadran horaire après la météo, en secondes (`0` à `3600`, défaut `10`). `0` désactive ce cadran. Cette option est indépendante de `displayMeteo`.
 - `cryptos` : tableau des cryptomonnaies à afficher, dans l’ordre du tableau, **10 entrées maximum**. Chaque entrée accepte les clés suivantes :
   - `id` (**obligatoire**) : identifiant CoinGecko en minuscules, chiffres et tirets (`bitcoin`, `ethereum`, `avalanche-2`, `usd-coin`, etc.) ;
   - `nom` (optionnel) : nom affiché en haut de l’écran (19 caractères maximum) ;
@@ -238,6 +241,26 @@ Notes :
 - la requête météo utilise HTTP vers `api.open-meteo.com` et n’envoie aucune donnée personnelle ; le mot de passe WiFi reste dans `config.json` sur la carte SD ;
 - ne partagez pas la carte SD si elle contient vos identifiants WiFi.
 
+## Cadran horaire local
+
+Après la météo, un cadran cyberpunk affiche les aiguilles des heures, minutes et secondes, l’heure numérique au format 24 h, la date en français et le décalage UTC. Le lieu provient de `lieu` dans `/config.json`.
+
+![Cadran horaire cyberpunk, exemple fictif](docs/ui-preview/horloge.png)
+
+Aucun nouveau paramètre de localisation n’est nécessaire : `latitude` et `longitude` servent à résoudre le fuseau via `timezone=auto` d’[Open-Meteo](https://open-meteo.com/en/docs). Avec les coordonnées de l’exemple, le fuseau renvoyé est `Europe/Zurich`. L’horloge système est synchronisée en UTC par NTP ; les règles du fuseau sont appliquées à la conversion d’affichage, sans modifier les timestamps utilisés pour CoinGecko.
+
+La durée se règle avec `"displayHeure": 10`. Les configurations existantes sans cette clé activent automatiquement le cadran pendant 10 secondes. `0` le désactive. Un appui tactile écourte son affichage. Le cadran fonctionne aussi avec `displayMeteo: 0` ou une liste `cryptos` vide.
+
+Les règles POSIX intégrées dans `timezone_rules.h` proviennent de la base IANA **2026f**, dans le domaine public. Elles permettent notamment de passer automatiquement entre CET et CEST, même hors connexion après la première résolution du fuseau. Le fuseau est revalidé toutes les 10 minutes lorsqu’une fenêtre météo ou horaire est présentée. Certaines exceptions politiques/calendaires ne s’expriment pas en POSIX : si la règle locale ne correspond pas au décalage courant de l’API, ce décalage est utilisé temporairement, avec une validité maximale d’une heure. Une absence d’heure NTP ou de fuseau fiable affiche un état d’attente, sans supposer un décalage à partir de la seule longitude.
+
+Pour régénérer la table à partir d’un système Linux disposant de `tzdata` :
+
+```bash
+python3 tools/timezones/generate.py /usr/share/zoneinfo
+```
+
+Le cadran continue de compter les secondes entre les synchronisations ; aucune requête réseau n’est envoyée à chaque seconde. Seules les aiguilles et les chiffres sont redessinés pendant son affichage.
+
 ## Bouton tactile TTP223
 
 Le module TTP223 délivre un niveau `HIGH` tant que le pad est touché. Chaque appui confirmé passe au GIF suivant de la liste alphabétique ; après le dernier fichier, la sélection revient au premier.
@@ -270,11 +293,13 @@ halloween_Globe_eye/
 ├── config.example.json
 ├── .gitignore
 ├── halloween_Globe_eye.ino
+├── timezone_rules.h
 └── README.md
 ```
 
 Rôle des dossiers :
 
+- `timezone_rules.h` : règles de conversion des fuseaux IANA vers POSIX, incluses avec le sketch.
 - `halloween_Globe_eye.ino` : sketch Arduino principal. Il reste à la racine car Arduino IDE attend souvent le fichier `.ino` dans le dossier du projet.
 - `assets/gifs/` : sauvegarde des GIFs utilisés par le projet.
 - `config.example.json` : modèle de configuration WiFi/localisation à copier sous le nom `config.json` sur la carte microSD.
@@ -363,13 +388,16 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Les cours des cryptomonnaies proviennent de CoinGecko en HTTPS (racines ISRG Root X1/X2, heure synchronisée par NTP), via une requête groupée au plus par minute pendant les fenêtres crypto. L’âge affiché vient du timestamp CoinGecko ; les valeurs de plus de 15 minutes ne sont plus affichées.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
 
-## Vérification des cours sur ordinateur
+## Vérification des cours et de l’heure sur ordinateur
 
 Les tests de régression exécutent le formatage, la validation des réponses JSON, le calcul de l’âge, le délai partagé et le recul après erreur depuis les fonctions réelles du sketch :
 
 ```bash
 python3 tests/crypto_regression.py /chemin/vers/ArduinoJson
+python3 tests/clock_regression.py /chemin/vers/ArduinoJson
 ```
+
+Les tests du cadran couvrent aussi les changements d’heure en Suisse, les décalages fractionnaires, les fuseaux de l’hémisphère sud, le fonctionnement sans écran météo et l’expiration du décalage de secours.
 
 Ils nécessitent `g++`, Python et ArduinoJson 7. Aucun accès réseau ni matériel n’est utilisé.
 

@@ -12,6 +12,7 @@
 #include <ArduinoJson.h>
 #include <time.h>
 #include <math.h>
+#include "timezone_rules.h"
 
 // ============================================================
 // Bus SPI materiel partage
@@ -55,6 +56,9 @@ const uint32_t METEO_DUREE_MS = 30000;       // Affichage entre deux GIF.
 const uint32_t METEO_CACHE_MAX_MS = 600000;  // 10 min sans nouvel appel.
 const uint32_t METEO_MAX_AGE_MS = 3600000;   // 1 h maximum pour afficher.
 const uint32_t METEO_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
+const uint32_t HEURE_DUREE_MS = 10000;
+const uint32_t FUSEAU_REFRESH_MS = 600000;   // Revalide aussi les exceptions locales.
+const uint32_t FUSEAU_OFFSET_MAX_MS = 3600000; // Limite d'un decalage sans regle DST.
 const char* CONFIG_PATH = "/config.json";
 
 // ============================================================
@@ -179,6 +183,7 @@ struct Configuration {
   char lieu[24] = "Position";
   uint8_t bouclesParGif = GIF_LOOPS_PER_FILE;
   uint32_t dureeMeteoMs = METEO_DUREE_MS;
+  uint32_t dureeHeureMs = HEURE_DUREE_MS;
 };
 
 Configuration config;
@@ -193,6 +198,17 @@ struct Meteo {
 };
 
 Meteo meteo;
+
+struct FuseauHoraire {
+  bool valide = false;
+  bool regleComplete = false;
+  char nom[64] = "";
+  char posix[128] = "UTC0";
+  uint32_t recuMs = 0;
+};
+FuseauHoraire fuseau;
+bool fuseauTentativeFaite = false;
+uint32_t fuseauDerniereTentativeMs = 0;
 
 // Backoff en cas d'echecs repetes (WiFi absent, API injoignable).
 uint8_t echecsMeteo = 0;
@@ -643,6 +659,9 @@ bool chargerConfiguration() {
     meteoSecondes = 3600;
   }
 
+  // Compatible avec les anciennes configurations : horloge active 10 s.
+  long heureSecondes = doc["displayHeure"] | static_cast<long>(HEURE_DUREE_MS / 1000);
+
   // Cryptomonnaies : tableau "cryptos" (10 entrees maximum).
   // Chaque entree doit contenir un "id" CoinGecko ; "nom", "symbole",
   // "couleur" et "display" sont optionnels.
@@ -741,6 +760,7 @@ bool chargerConfiguration() {
   config.longitude = longitude;
   config.bouclesParGif = static_cast<uint8_t>(boucles);
   config.dureeMeteoMs = static_cast<uint32_t>(meteoSecondes) * 1000;
+  config.dureeHeureMs = dureeCryptoMs(heureSecondes);
   config.wifiConfiguree = (config.ssid[0] != '\0');
 
   if (config.wifiConfiguree) {
@@ -751,12 +771,13 @@ bool chargerConfiguration() {
 
   Serial.printf(
     "Configuration : lieu=%s, position=%.4f/%.4f, "
-    "boucles=%u, meteo=%u s, WiFi=%s.\n",
+    "boucles=%u, meteo=%u s, heure=%u s, WiFi=%s.\n",
     config.lieu,
     config.latitude,
     config.longitude,
     static_cast<unsigned int>(config.bouclesParGif),
     static_cast<unsigned int>(config.dureeMeteoMs / 1000),
+    static_cast<unsigned int>(config.dureeHeureMs / 1000),
     config.wifiConfiguree ? "configure" : "absent"
   );
 
@@ -986,6 +1007,58 @@ bool assurerWiFi(uint16_t delaiMaxMs) {
   return false;
 }
 
+// Le temps systeme reste un epoch UTC ; TZ ne change que la conversion locale.
+int32_t decalageHoraire(const struct tm& locale) {
+  char texte[12];
+  if (!strftime(texte, sizeof(texte), "%z", &locale) ||
+      (texte[0] != '+' && texte[0] != '-')) return INT32_MAX;
+  int heures = (texte[1] - '0') * 10 + texte[2] - '0';
+  int minutes = (texte[3] - '0') * 10 + texte[4] - '0';
+  return (texte[0] == '-' ? -1 : 1) * (heures * 3600 + minutes * 60);
+}
+
+bool memoriserFuseauHoraire(JsonObjectConst doc, time_t maintenant, uint32_t receptionMs) {
+  const char* nom = doc["timezone"] | "";
+  if (!nom[0] || strlen(nom) >= sizeof(fuseau.nom) ||
+      !doc["utc_offset_seconds"].is<int32_t>()) return false;
+  int32_t decalage = doc["utc_offset_seconds"].as<int32_t>();
+  if (decalage < -43200 || decalage > 50400 || decalage % 60 != 0) return false;
+  const char* regle = trouverRegleFuseau(nom);
+  char choisie[128];
+  bool complete = regle != nullptr && maintenant > 1700000000;
+  if (complete) {
+    snprintf(choisie, sizeof(choisie), "%s", regle);
+    // Certaines zones ont des exceptions non exprimables en POSIX (ex. Ramadan).
+    // Dans ce cas, le decalage courant fourni par l'API fait autorite.
+    if (maintenant > 1700000000) {
+      setenv("TZ", choisie, 1);
+      tzset();
+      struct tm locale;
+      complete = localtime_r(&maintenant, &locale) && decalageHoraire(locale) == decalage;
+    }
+  }
+  if (!complete) {
+    int32_t absolu = decalage < 0 ? -decalage : decalage;
+    // Le signe POSIX est inverse du decalage UTC affiche.
+    snprintf(choisie, sizeof(choisie), "LOC%c%ld:%02ld",
+             decalage < 0 ? '+' : '-', (long)(absolu / 3600),
+             (long)((absolu % 3600) / 60));
+  }
+  if (setenv("TZ", choisie, 1) != 0) return false;
+  tzset();
+  snprintf(fuseau.nom, sizeof(fuseau.nom), "%s", nom);
+  snprintf(fuseau.posix, sizeof(fuseau.posix), "%s", choisie);
+  fuseau.regleComplete = complete;
+  fuseau.recuMs = receptionMs;
+  fuseau.valide = true;
+  return true;
+}
+
+bool fuseauDisponible(uint32_t maintenantMs) {
+  return fuseau.valide && (fuseau.regleComplete ||
+         maintenantMs - fuseau.recuMs <= FUSEAU_OFFSET_MAX_MS);
+}
+
 const char* libelleMeteo(int code) {
   if (code == 0) return "Ciel degage";
   if (code == 1) return "Plutot degage";
@@ -1198,6 +1271,64 @@ void afficherMeteo() {
   afficherFraicheurHUD(meteo.recuMs, "OPEN-METEO");
 }
 
+// Cadran analogique et heure numerique : seule la zone mobile est redessinee.
+void dessinerFondHorloge() {
+  dessinerCadreHUD("CHRONO / HEURE LOCALE", HUD_MAGENTA);
+  texteHUD(config.lieu, 47, HUD_BLANC, &FreeSansBold9pt7b, 178);
+  tft.drawCircle(120, 115, 55, HUD_GRILLE);
+  dessinerArcHUD(120, 115, 57, 195, 270, HUD_CYAN);
+  dessinerArcHUD(120, 115, 57, 15, 90, HUD_MAGENTA);
+  for (uint8_t seconde = 0; seconde < 60; seconde++) {
+    float a = (seconde * 6 - 90) * 0.017453293f;
+    int16_t interieur = seconde % 5 == 0 ? 46 : 51;
+    tft.drawLine(120 + lroundf(cosf(a) * interieur),
+                 115 + lroundf(sinf(a) * interieur),
+                 120 + lroundf(cosf(a) * 53),
+                 115 + lroundf(sinf(a) * 53),
+                 seconde % 5 == 0 ? HUD_CYAN : HUD_GRIS);
+  }
+}
+
+void dessinerAiguille(float degres, int16_t rayon, int16_t epaisseur, uint16_t couleur) {
+  float a = (degres - 90.0f) * 0.017453293f;
+  int16_t x = 120 + lroundf(cosf(a) * rayon);
+  int16_t y = 115 + lroundf(sinf(a) * rayon);
+  int16_t dx = lroundf(-sinf(a) * epaisseur);
+  int16_t dy = lroundf(cosf(a) * epaisseur);
+  tft.fillTriangle(120 - dx, 115 - dy, 120 + dx, 115 + dy, x, y, couleur);
+  tft.drawLine(120, 115, x, y, couleur);
+}
+
+void actualiserHorloge(const struct tm& locale) {
+  tft.fillCircle(120, 115, 44, HUD_FOND);
+  dessinerAiguille((locale.tm_hour % 12) * 30 + locale.tm_min * 0.5f, 28, 3, HUD_BLANC);
+  dessinerAiguille(locale.tm_min * 6 + locale.tm_sec * 0.1f, 40, 2, HUD_CYAN);
+  dessinerAiguille(locale.tm_sec * 6, 43, 1, HUD_MAGENTA);
+  tft.fillCircle(120, 115, 4, HUD_MAGENTA);
+  tft.fillCircle(120, 115, 1, HUD_BLANC);
+
+  char texte[40];
+  tft.fillRect(32, 173, 176, 28, HUD_FOND);
+  strftime(texte, sizeof(texte), "%H:%M:%S", &locale);
+  texteHUD(texte, 173, HUD_BLANC, &FreeSansBold18pt7b, 176);
+  static const char* jours[] = {"DIM", "LUN", "MAR", "MER", "JEU", "VEN", "SAM"};
+  static const char* mois[] = {"JAN", "FEV", "MAR", "AVR", "MAI", "JUN",
+                              "JUL", "AOU", "SEP", "OCT", "NOV", "DEC"};
+  tft.fillRect(52, 205, 136, 8, HUD_FOND);
+  snprintf(texte, sizeof(texte), "%s %02d %s %04d", jours[locale.tm_wday],
+           locale.tm_mday, mois[locale.tm_mon], locale.tm_year + 1900);
+  afficherTexteCentre(texte, 205, 1, HUD_GRIS);
+  char abreviation[16];
+  strftime(abreviation, sizeof(abreviation), "%Z", &locale);
+  int32_t decalage = decalageHoraire(locale);
+  int32_t absolu = decalage < 0 ? -decalage : decalage;
+  snprintf(texte, sizeof(texte), "%.7s UTC%c%02ld:%02ld", abreviation,
+           decalage < 0 ? '-' : '+', (long)(absolu / 3600),
+           (long)((absolu % 3600) / 60));
+  tft.fillRect(52, 217, 136, 8, HUD_FOND);
+  afficherTexteCentre(texte, 217, 1, HUD_CYAN);
+}
+
 bool recupererMeteo() {
   if (!assurerWiFi(5000)) {
     return false;
@@ -1252,6 +1383,10 @@ bool recupererMeteo() {
       erreur.c_str()
     );
     return false;
+  }
+
+  if (memoriserFuseauHoraire(doc.as<JsonObjectConst>(), time(nullptr), millis())) {
+    Serial.printf("Heure : fuseau %s (%s).\n", fuseau.nom, fuseau.posix);
   }
 
   JsonObject courant = doc["current"];
@@ -1369,7 +1504,8 @@ bool assurerHeure(uint16_t delaiMaxMs) {
     return true;
   }
 
-  configTime(0, 0, "pool.ntp.org", "time.cloudflare.com");
+  configTzTime(fuseau.valide ? fuseau.posix : "UTC0",
+               "pool.ntp.org", "time.cloudflare.com");
 
   uint32_t debut = millis();
 
@@ -1387,6 +1523,49 @@ bool assurerHeure(uint16_t delaiMaxMs) {
 
   Serial.println("Heure NTP synchronisee.");
   return true;
+}
+
+void afficherHeureTransition() {
+  if (!config.wifiConfiguree || config.dureeHeureMs == 0) return;
+  bool heureValide = heureSynchronisee();
+  if (!heureValide && assurerWiFi(5000)) heureValide = assurerHeure(8000);
+  uint32_t maintenantMs = millis();
+  if (heureValide && (!fuseau.valide || maintenantMs - fuseau.recuMs >= FUSEAU_REFRESH_MS) &&
+      (!fuseauTentativeFaite || maintenantMs - fuseauDerniereTentativeMs >= 60000)) {
+    fuseauTentativeFaite = true;
+    fuseauDerniereTentativeMs = maintenantMs;
+    // La resolution du fuseau fonctionne meme avec displayMeteo=0.
+    recupererMeteo();
+  }
+
+  bool disponible = heureValide && fuseauDisponible(millis());
+  struct tm locale;
+  time_t utc = time(nullptr);
+  if (disponible) disponible = localtime_r(&utc, &locale) != nullptr;
+  if (!disponible) {
+    dessinerCadreHUD("CHRONO / HEURE LOCALE", HUD_MAGENTA);
+    texteHUD(config.lieu, 47, HUD_BLANC, &FreeSansBold9pt7b, 178);
+    texteHUD("--:--", 113, HUD_GRIS, &FreeSansBold18pt7b, 152);
+    afficherTexteCentre(heureValide ? "FUSEAU INDISPONIBLE" : "ATTENTE SYNCHRO NTP", 160, 1, HUD_ROUGE);
+  } else {
+    dessinerFondHorloge();
+    actualiserHorloge(locale);
+    char texte[24];
+    strftime(texte, sizeof(texte), "%Y-%m-%d %H:%M:%S", &locale);
+    Serial.printf("Heure locale : %s ; fuseau=%s ; regle=%s.\n", texte, fuseau.nom, fuseau.posix);
+  }
+  uint32_t debut = millis();
+  time_t derniereSeconde = utc;
+  while (millis() - debut < config.dureeHeureMs) {
+    if (boutonTactilePresse()) return;
+    utc = time(nullptr);
+    if (disponible && utc != derniereSeconde) {
+      if (!fuseauDisponible(millis())) return;
+      if (localtime_r(&utc, &locale)) actualiserHorloge(locale);
+      derniereSeconde = utc;
+    }
+    delay(TOUCH_POLL_MS);
+  }
 }
 
 // Conserve les centimes et davantage de decimales pour les petits cours.
@@ -1964,6 +2143,7 @@ void loop() {
       }
 
       afficherMeteoTransition();
+      afficherHeureTransition();
 
       afficherGIFSuivant();
       return;

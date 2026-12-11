@@ -53,7 +53,7 @@ HARNESS = r'''
 #include <Fonts/FreeSansBold12pt7b.h>
 #include <Fonts/FreeSansBold18pt7b.h>
 #define GC9A01A_ORANGE 0xFD20
-const int GIF_LOOPS_PER_FILE = 5, METEO_DUREE_MS = 30000;
+const int GIF_LOOPS_PER_FILE = 5, METEO_DUREE_MS = 30000, HEURE_DUREE_MS = 10000;
 const int CRYPTO_ID_MAX = 32, CRYPTO_NOM_MAX = 20, CRYPTO_SYMBOLE_MAX = 4;
 const int CRYPTO_DUREE_MS = 30000;
 const uint32_t CRYPTO_MAX_AGE_MS = 900000;
@@ -104,6 +104,15 @@ int main() {
     afficherMeteo();
     char path[40]; snprintf(path, sizeof(path), "code-%d.ppm", code); save(path);
   }
+  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1); tzset();
+  struct tm heure = {};
+  heure.tm_year = 126; heure.tm_mon = 11; heure.tm_mday = 11;
+  heure.tm_hour = 22; heure.tm_min = 14; heure.tm_sec = 36; heure.tm_isdst = -1;
+  mktime(&heure);
+  strcpy(config.lieu, "Maison");
+  dessinerFondHorloge(); actualiserHorloge(heure); save("horloge.ppm");
+  heure.tm_hour = 12; heure.tm_min = 0; heure.tm_sec = 0;
+  actualiserHorloge(heure); save("horloge-midi.ppm");
   strcpy(config.lieu, "ABCDEFGHIJKLMNOPQRSTUVW");
   meteo.temperature = 99.9; afficherMeteo(); save("long-location.ppm");
   strcpy(c.nom, "ABCDEFGHIJKLMNOPQRS"); strcpy(c.symbole, "XYZ");
@@ -125,6 +134,7 @@ def main():
     declarations = source[source.index('struct Configuration {'):source.index('// Cryptomonnaies creees')]
     declarations = declarations.replace('uint32_t meteoProchaineTentativeMs = 0;', '')
     drawing = source[source.index('const char* libelleMeteo('):source.index('bool recupererMeteo()')]
+    clock = source[source.index('int32_t decalageHoraire('):source.index('bool memoriserFuseauHoraire(')]
     money = source[source.index('void formaterMontant('):source.index('bool appliquerCoursCrypto(')]
     crypto = source[source.index('void afficherStatutCrypto('):source.index('void afficherCryptoTransition(')]
     args.output.mkdir(parents=True, exist_ok=True)
@@ -134,7 +144,7 @@ def main():
         (tmp / 'Print.h').write_text(PRINT)
         for name in ('Adafruit_I2CDevice.h', 'Adafruit_SPIDevice.h'):
             (tmp / name).write_text('#pragma once\n')
-        (tmp / 'preview.cpp').write_text(HARNESS + declarations + drawing + money + crypto + MAIN)
+        (tmp / 'preview.cpp').write_text(HARNESS + declarations + clock + drawing + money + crypto + MAIN)
         subprocess.run(['g++', '-std=c++17', '-DARDUINO=100', '-I', str(tmp),
                         '-I', str(gfx), str(gfx / 'Adafruit_GFX.cpp'),
                         str(tmp / 'preview.cpp'), '-o', str(tmp / 'preview')], check=True)

@@ -3,6 +3,7 @@
   "wifi_password": "xxxx",
   "animetedGif": 2,
   "displayMeteo": 10,
+  "displayHeure": 10,
   "latitude": 46.79558260550576,
   "longitude": 7.152527107020956,
   "lieu": "Maison",
