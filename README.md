@@ -1,7 +1,7 @@
 # Œil démoniaque Halloween — ESP32-S2 + écran rond GC9A01 + GIF sur microSD
 
 Projet Arduino pour afficher une animation d’œil démoniaque sur un écran rond GC9A01 de 240 × 240 pixels.  
-Les animations sont lues depuis une carte microSD sous forme de fichiers GIF et un bouton tactile permet de passer d’un GIF à l’autre.
+Les animations sont lues depuis une carte microSD sous forme de fichiers GIF, un bouton tactile permet de passer d’un GIF à l’autre et la météo locale s’affiche entre deux GIF.
 
 ## Aperçu
 
@@ -11,8 +11,9 @@ Le sketch :
 - initialise une carte microSD sur le même bus SPI ;
 - recherche automatiquement tous les fichiers `.gif` à la racine de la carte SD ;
 - décode les GIF avec la bibliothèque `AnimatedGIF` ;
-- joue chaque GIF entièrement `5` fois, puis passe automatiquement au suivant ;
-- change aussi de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6`.
+- joue chaque GIF entièrement `5` fois, puis affiche la météo `30 s` avant de passer au suivant ;
+- change aussi de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6` ;
+- se connecte au WiFi et récupère la météo avec l’API Open-Meteo (sans clé).
 
 ## Matériel nécessaire
 
@@ -54,6 +55,7 @@ Installer ces bibliothèques depuis le gestionnaire de bibliothèques Arduino :
 - `Adafruit GFX Library`
 - `Adafruit GC9A01A`
 - `AnimatedGIF` par Larry Bank
+- `ArduinoJson` par Benoît Blanchon
 
 Les bibliothèques suivantes sont généralement incluses avec le support ESP32 Arduino :
 
@@ -119,6 +121,7 @@ const uint32_t SD_FREQUENCY  = 10000000;
 const uint16_t GIF_RESTART_DELAY_MS = 10;
 const uint8_t GIF_LOOPS_PER_FILE = 5;
 const uint16_t TOUCH_DEBOUNCE_MS = 60;
+const uint32_t METEO_DUREE_MS = 30000;
 ```
 
 Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléversement.
@@ -127,11 +130,54 @@ Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléverseme
 
 `GIF_LOOPS_PER_FILE` contrôle le nombre de lectures complètes d’un GIF avant le passage automatique au suivant (`5` par défaut).
 
+`METEO_DUREE_MS` contrôle la durée d’affichage de la météo entre deux GIF (`30000 ms`, soit 30 secondes).
+
 ## Défilement des GIF
 
 Chaque GIF est joué entièrement `GIF_LOOPS_PER_FILE` fois (`5` par défaut) avant que le sketch ne passe automatiquement au suivant. Après le dernier fichier, la liste reprend au premier.
 
 Un appui sur le bouton tactile passe immédiatement au GIF suivant et remet le compteur de lectures à zéro.
+
+## Météo et WiFi
+
+La météo est récupérée auprès d’**Open-Meteo** (gratuit, sans clé) et affichée pendant **30 secondes** entre deux GIF, c’est-à-dire après les 5 lectures d’un GIF et avant de démarrer le suivant. Un appui sur le bouton tactile écourte l’affichage et passe immédiatement au GIF suivant.
+
+### Fichier `/config.json`
+
+Le WiFi et la localisation sont lus au démarrage depuis un fichier `config.json` placé **à la racine de la carte microSD** :
+
+```json
+{
+  "wifi_ssid": "MonReseauWiFi",
+  "wifi_password": "MonMotDePasse",
+  "latitude": 46.9480,
+  "longitude": 7.4474,
+  "lieu": "Berne"
+}
+```
+
+- `wifi_ssid` / `wifi_password` : réseau WiFi **2,4 GHz** (l’ESP32-S2 ne gère pas le 5 GHz).
+- `latitude` / `longitude` : coordonnées du lieu (entre -90 et 90 / -180 et 180).
+- `lieu` : texte affiché en haut de l’écran (24 caractères maximum).
+
+Un modèle est fourni dans le dépôt : `config.example.json`. Copiez-le sous le nom `config.json` à la racine de la carte SD, puis adaptez les valeurs. Ce fichier n’est pas versionné par git.
+
+Si `config.json` est absent ou invalide, le sketch continue à afficher les GIF normalement et la météo est simplement désactivée (message dans le moniteur série).
+
+### Affichage
+
+- températures en degrés Celsius ;
+- condition météo (ciel dégagé, pluie, neige, orage, etc.) avec une icône simple ;
+- ressenti ;
+- nom du lieu.
+
+La météo est mise en cache 10 minutes : si plusieurs GIF s’enchaînent rapidement, l’API n’est pas appelée à chaque transition. Le dernier relevé reste utilisable jusqu’à 1 heure.
+
+Notes :
+
+- l’ESP32-S2 se connecte en WiFi station au démarrage, en arrière-plan : le premier GIF démarre sans attendre le réseau ;
+- la requête météo utilise HTTP vers `api.open-meteo.com` et n’envoie aucune donnée personnelle ; le mot de passe WiFi reste dans `config.json` sur la carte SD ;
+- ne partagez pas la carte SD si elle contient vos identifiants WiFi.
 
 ## Bouton tactile TTP223
 
@@ -162,6 +208,7 @@ halloween_Globe_eye/
 │       └── eye.gif
 ├── docs/
 │   └── README.md
+├── config.example.json
 ├── .gitignore
 ├── halloween_Globe_eye.ino
 └── README.md
@@ -171,8 +218,9 @@ Rôle des dossiers :
 
 - `halloween_Globe_eye.ino` : sketch Arduino principal. Il reste à la racine car Arduino IDE attend souvent le fichier `.ino` dans le dossier du projet.
 - `assets/gifs/` : sauvegarde des GIFs utilisés par le projet.
+- `config.example.json` : modèle de configuration WiFi/localisation à copier sous le nom `config.json` sur la carte microSD.
 - `docs/` : photos de montage, schémas de câblage, notes de boîtier ou documentation complémentaire.
-- `.gitignore` : exclut les fichiers locaux inutiles comme la configuration IDE.
+- `.gitignore` : exclut les fichiers locaux inutiles comme la configuration IDE et le `config.json` contenant les identifiants WiFi.
 
 Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour GitHub. Pour faire fonctionner le montage, copiez les GIF voulus à la racine de la carte microSD en conservant l’extension `.gif`.
 
@@ -210,6 +258,15 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Le passage n’a lieu qu’à la fin d’une lecture complète du GIF ; un GIF long peut mettre du temps.
 - Un appui sur le bouton tactile force immédiatement le passage au suivant.
 
+### La météo ne s’affiche pas
+
+- Vérifier que `/config.json` est à la racine de la carte microSD, avec `wifi_ssid`, `latitude` et `longitude`.
+- Vérifier que le réseau WiFi est en **2,4 GHz** et que le signal porte à l’emplacement du montage.
+- Consulter le moniteur série : `Configuration chargee`, `WiFi connecte`, `Meteo : ...`.
+- La météo n’apparaît qu’entre deux GIF, après les 5 lectures d’un GIF.
+- Un appui sur le bouton tactile passe au GIF suivant sans attendre la météo.
+- Vérifier que `config.json` est un JSON valide (virgules, guillemets, pas de commentaires).
+
 ### Écran noir
 
 - Vérifier `TFT_CS`, `TFT_DC`, `TFT_RST`, `MOSI` et `SCLK`.
@@ -230,7 +287,9 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Tous les GIF de la racine sont détectés au démarrage et triés alphabétiquement.
 - Le bouton TTP223 est lu en digital avec un anti-rebond de `60 ms`.
 - Le délai entre deux images est géré par le sketch pour rester réactif au bouton tactile.
-- Chaque GIF est relancé à la fin de chaque lecture ; après `GIF_LOOPS_PER_FILE` lectures, le GIF suivant démarre automatiquement.
+- Chaque GIF est relancé à la fin de chaque lecture ; après `GIF_LOOPS_PER_FILE` lectures, la météo s’affiche `30 s` puis le GIF suivant démarre.
+- La configuration WiFi et la position sont lues dans `/config.json` sur la carte SD au démarrage.
+- La météo provient d’Open-Meteo en HTTP (données publiques, aucune clé ni donnée personnelle envoyée) et est mise en cache 10 minutes.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
 
 ## Licence

@@ -3,6 +3,9 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_GC9A01A.h>
 #include <AnimatedGIF.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
 
 // ============================================================
 // Bus SPI materiel partage
@@ -37,6 +40,16 @@ const uint16_t GIF_RESTART_DELAY_MS = 10;
 
 // Nombre de lectures completes d'un GIF avant de passer au suivant.
 const uint8_t GIF_LOOPS_PER_FILE = 5;
+
+// ============================================================
+// Meteo (Open-Meteo) et configuration sur la carte SD
+// ============================================================
+
+const uint32_t METEO_DUREE_MS = 30000;       // Affichage entre deux GIF.
+const uint32_t METEO_CACHE_MAX_MS = 600000;  // 10 min sans nouvel appel.
+const uint32_t METEO_MAX_AGE_MS = 3600000;   // 1 h maximum pour afficher.
+const uint32_t METEO_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
+const char* CONFIG_PATH = "/config.json";
 
 // ============================================================
 // Bouton tactile TTP223 sur GPIO6
@@ -81,6 +94,35 @@ int16_t gifOffsetY = 0;
 
 // Nombre de lectures completes du GIF courant depuis son lancement.
 uint8_t bouclesGIF = 0;
+
+// ============================================================
+// Configuration et meteo
+// ============================================================
+
+struct Configuration {
+  bool wifiConfiguree = false;
+  char ssid[33] = "";
+  char motDePasse[65] = "";
+  float latitude = 0.0f;
+  float longitude = 0.0f;
+  char lieu[24] = "Position";
+};
+
+Configuration config;
+
+struct Meteo {
+  bool valide = false;
+  float temperature = 0.0f;
+  float ressenti = 0.0f;
+  int code = -1;
+  uint32_t recuMs = 0;
+};
+
+Meteo meteo;
+
+// Backoff en cas d'echecs repetes (WiFi absent, API injoignable).
+uint8_t echecsMeteo = 0;
+uint32_t meteoProchaineTentativeMs = 0;
 
 // Le GC9A01 fait 240 pixels de large.
 uint16_t lignePixels[240];
@@ -143,6 +185,82 @@ int32_t positionnerFichierGIF(
 
   fichierGIF->iPos = fichier->position();
   return fichierGIF->iPos;
+}
+
+// ============================================================
+// Configuration lue depuis /config.json sur la carte SD
+// ============================================================
+
+bool chargerConfiguration() {
+  File fichier = SD.open(CONFIG_PATH, FILE_READ);
+
+  if (!fichier) {
+    Serial.println(
+      "ATTENTION : /config.json introuvable, meteo desactivee."
+    );
+    return false;
+  }
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument doc;
+#else
+  DynamicJsonDocument doc(2048);
+#endif
+
+  DeserializationError erreur = deserializeJson(doc, fichier);
+  fichier.close();
+
+  if (erreur) {
+    Serial.printf(
+      "ERREUR : /config.json invalide (%s), meteo desactivee.\n",
+      erreur.c_str()
+    );
+    return false;
+  }
+
+  if (doc["latitude"].isNull() || doc["longitude"].isNull()) {
+    Serial.println(
+      "ERREUR : latitude/longitude absentes de /config.json."
+    );
+    return false;
+  }
+
+  float latitude = doc["latitude"].as<float>();
+  float longitude = doc["longitude"].as<float>();
+
+  if (latitude < -90.0f || latitude > 90.0f ||
+      longitude < -180.0f || longitude > 180.0f) {
+    Serial.println(
+      "ERREUR : coordonnees hors limites dans /config.json."
+    );
+    return false;
+  }
+
+  const char* ssid = doc["wifi_ssid"] | "";
+  const char* motDePasse = doc["wifi_password"] | "";
+  const char* lieu = doc["lieu"] | "Position";
+
+  strlcpy(config.ssid, ssid, sizeof(config.ssid));
+  strlcpy(config.motDePasse, motDePasse, sizeof(config.motDePasse));
+  strlcpy(config.lieu, lieu, sizeof(config.lieu));
+
+  config.latitude = latitude;
+  config.longitude = longitude;
+  config.wifiConfiguree = (config.ssid[0] != '\0');
+
+  Serial.printf(
+    "Configuration : lieu=%s, position=%.4f/%.4f, WiFi=%s.\n",
+    config.lieu,
+    config.latitude,
+    config.longitude,
+    config.wifiConfiguree ? "configure" : "absent"
+  );
+
+  if (!config.wifiConfiguree) {
+    Serial.println("ATTENTION : wifi_ssid vide, meteo desactivee.");
+  }
+
+  return true;
 }
 
 // ============================================================
@@ -288,6 +406,356 @@ bool boutonTactilePresse() {
   touchDernierChangementMs = maintenant;
 
   return appuye;
+}
+
+// ============================================================
+// WiFi et meteo Open-Meteo
+// ============================================================
+
+void demarrerWiFi() {
+  if (!config.wifiConfiguree) {
+    return;
+  }
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.begin(config.ssid, config.motDePasse);
+
+  Serial.printf(
+    "WiFi : connexion a %s en arriere-plan...\n",
+    config.ssid
+  );
+}
+
+bool assurerWiFi(uint16_t delaiMaxMs) {
+  if (!config.wifiConfiguree) {
+    return false;
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    return true;
+  }
+
+  WiFi.reconnect();
+
+  uint32_t debut = millis();
+
+  while (
+    WiFi.status() != WL_CONNECTED &&
+    millis() - debut < delaiMaxMs
+  ) {
+    delay(200);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf(
+      "WiFi connecte : %s\n",
+      WiFi.localIP().toString().c_str()
+    );
+    return true;
+  }
+
+  Serial.println("WiFi indisponible.");
+  return false;
+}
+
+const char* libelleMeteo(int code) {
+  if (code == 0) return "Ciel degage";
+  if (code == 1) return "Plutot degage";
+  if (code == 2) return "Partiellement nuageux";
+  if (code == 3) return "Couvert";
+  if (code == 45 || code == 48) return "Brouillard";
+  if (code >= 51 && code <= 55) return "Bruine";
+  if (code == 56 || code == 57) return "Bruine verglacante";
+  if (code >= 61 && code <= 65) return "Pluie";
+  if (code == 66 || code == 67) return "Pluie verglacante";
+  if (code >= 71 && code <= 75) return "Neige";
+  if (code == 77) return "Grains de neige";
+  if (code >= 80 && code <= 82) return "Averses";
+  if (code == 85 || code == 86) return "Averses de neige";
+  if (code == 95) return "Orage";
+  if (code == 96 || code == 99) return "Orage avec grele";
+
+  return "Conditions inconnues";
+}
+
+void afficherTexteCentre(
+  const char* texte,
+  int16_t y,
+  uint8_t taille,
+  uint16_t couleur
+) {
+  int16_t largeur = static_cast<int16_t>(strlen(texte) * 6 * taille);
+  int16_t x = (tft.width() - largeur) / 2;
+
+  if (x < 0) {
+    x = 0;
+  }
+
+  tft.setTextSize(taille);
+  tft.setTextColor(couleur);
+  tft.setCursor(x, y);
+  tft.print(texte);
+}
+
+void dessinerNuage(int16_t cx, int16_t cy, uint16_t couleur) {
+  tft.fillCircle(cx - 10, cy + 2, 10, couleur);
+  tft.fillCircle(cx + 2, cy - 5, 12, couleur);
+  tft.fillCircle(cx + 15, cy + 2, 9, couleur);
+  tft.fillRect(cx - 10, cy + 2, 25, 10, couleur);
+}
+
+void dessinerIconeMeteo(int code, int16_t cx, int16_t cy) {
+  // Soleil.
+  if (code == 0 || code == 1) {
+    tft.fillCircle(cx, cy, 13, GC9A01A_YELLOW);
+    tft.drawLine(cx, cy - 24, cx, cy - 17, GC9A01A_YELLOW);
+    tft.drawLine(cx, cy + 17, cx, cy + 24, GC9A01A_YELLOW);
+    tft.drawLine(cx - 24, cy, cx - 17, cy, GC9A01A_YELLOW);
+    tft.drawLine(cx + 17, cy, cx + 24, cy, GC9A01A_YELLOW);
+    tft.drawLine(cx - 17, cy - 17, cx - 12, cy - 12, GC9A01A_YELLOW);
+    tft.drawLine(cx + 12, cy + 12, cx + 17, cy + 17, GC9A01A_YELLOW);
+    tft.drawLine(cx - 17, cy + 17, cx - 12, cy + 12, GC9A01A_YELLOW);
+    tft.drawLine(cx + 12, cy - 12, cx + 17, cy - 17, GC9A01A_YELLOW);
+    return;
+  }
+
+  // Soleil derriere un nuage.
+  if (code == 2) {
+    tft.fillCircle(cx + 11, cy - 11, 8, GC9A01A_YELLOW);
+    dessinerNuage(cx - 2, cy + 4, GC9A01A_WHITE);
+    return;
+  }
+
+  if (code == 3) {
+    dessinerNuage(cx, cy, GC9A01A_WHITE);
+    return;
+  }
+
+  if (code == 45 || code == 48) {
+    for (int8_t i = -1; i <= 1; i++) {
+      tft.drawLine(
+        cx - 22,
+        cy + i * 10,
+        cx + 22,
+        cy + i * 10,
+        GC9A01A_LIGHTGREY
+      );
+    }
+    return;
+  }
+
+  // Neige.
+  if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
+    tft.drawLine(cx - 16, cy, cx + 16, cy, GC9A01A_CYAN);
+    tft.drawLine(cx, cy - 16, cx, cy + 16, GC9A01A_CYAN);
+    tft.drawLine(cx - 11, cy - 11, cx + 11, cy + 11, GC9A01A_CYAN);
+    tft.drawLine(cx - 11, cy + 11, cx + 11, cy - 11, GC9A01A_CYAN);
+    return;
+  }
+
+  // Orage.
+  if (code >= 95) {
+    dessinerNuage(cx, cy - 4, GC9A01A_WHITE);
+    tft.drawLine(cx + 2, cy + 8, cx - 4, cy + 16, GC9A01A_YELLOW);
+    tft.drawLine(cx - 4, cy + 16, cx + 3, cy + 16, GC9A01A_YELLOW);
+    tft.drawLine(cx + 3, cy + 16, cx - 3, cy + 24, GC9A01A_YELLOW);
+    return;
+  }
+
+  // Pluie, bruine et averses.
+  dessinerNuage(cx, cy - 4, GC9A01A_WHITE);
+
+  int16_t longueur = (code >= 51 && code <= 57) ? 7 : 12;
+
+  for (int8_t i = -1; i <= 1; i++) {
+    tft.drawLine(
+      cx + i * 9,
+      cy + 10,
+      cx + i * 9 - 3,
+      cy + 10 + longueur,
+      GC9A01A_BLUE
+    );
+  }
+}
+
+void afficherMeteo() {
+  tft.fillScreen(GC9A01A_BLACK);
+  tft.setTextWrap(false);
+
+  afficherTexteCentre("METEO", 14, 1, GC9A01A_CYAN);
+
+  uint8_t tailleLieu = strlen(config.lieu) > 12 ? 1 : 2;
+
+  afficherTexteCentre(
+    config.lieu,
+    tailleLieu == 2 ? 30 : 36,
+    tailleLieu,
+    GC9A01A_WHITE
+  );
+
+  dessinerIconeMeteo(meteo.code, 120, 80);
+
+  char texte[32];
+
+  snprintf(texte, sizeof(texte), "%.1f C", meteo.temperature);
+  afficherTexteCentre(texte, 112, 4, GC9A01A_WHITE);
+
+  afficherTexteCentre(
+    libelleMeteo(meteo.code),
+    154,
+    1,
+    GC9A01A_CYAN
+  );
+
+  snprintf(
+    texte,
+    sizeof(texte),
+    "Ressenti %.1f C",
+    meteo.ressenti
+  );
+  afficherTexteCentre(texte, 176, 1, GC9A01A_LIGHTGREY);
+}
+
+bool recupererMeteo() {
+  if (!assurerWiFi(5000)) {
+    return false;
+  }
+
+  char url[256];
+
+  snprintf(
+    url,
+    sizeof(url),
+    "http://api.open-meteo.com/v1/forecast"
+    "?latitude=%.4f&longitude=%.4f"
+    "&current=temperature_2m,apparent_temperature,weather_code"
+    "&timezone=auto",
+    config.latitude,
+    config.longitude
+  );
+
+  WiFiClient client;
+  HTTPClient http;
+
+  http.setConnectTimeout(5000);
+  http.setTimeout(5000);
+
+  if (!http.begin(client, url)) {
+    Serial.println("Meteo : impossible de preparer la requete.");
+    return false;
+  }
+
+  int codeHTTP = http.GET();
+
+  if (codeHTTP != HTTP_CODE_OK) {
+    Serial.printf("Meteo : echec HTTP (%d).\n", codeHTTP);
+    http.end();
+    return false;
+  }
+
+  String charge = http.getString();
+  http.end();
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+  JsonDocument doc;
+#else
+  DynamicJsonDocument doc(1024);
+#endif
+
+  DeserializationError erreur = deserializeJson(doc, charge);
+
+  if (erreur) {
+    Serial.printf(
+      "Meteo : reponse JSON invalide (%s).\n",
+      erreur.c_str()
+    );
+    return false;
+  }
+
+  JsonObject courant = doc["current"];
+
+  if (courant.isNull() || courant["temperature_2m"].isNull()) {
+    Serial.println("Meteo : donnees absentes de la reponse.");
+    return false;
+  }
+
+  meteo.temperature = courant["temperature_2m"].as<float>();
+  meteo.ressenti =
+    courant["apparent_temperature"] | meteo.temperature;
+  meteo.code = courant["weather_code"] | -1;
+  meteo.recuMs = millis();
+  meteo.valide = true;
+
+  Serial.printf(
+    "Meteo : %.1f C (ressenti %.1f C), code %d.\n",
+    meteo.temperature,
+    meteo.ressenti,
+    meteo.code
+  );
+
+  return true;
+}
+
+bool meteoDisponible() {
+  return meteo.valide &&
+         (millis() - meteo.recuMs) <= METEO_MAX_AGE_MS;
+}
+
+// Affiche la meteo pendant METEO_DUREE_MS entre deux GIF.
+// Un appui sur le bouton tactile ecourte l'attente.
+void afficherMeteoTransition() {
+  if (!config.wifiConfiguree) {
+    return;
+  }
+
+  // Apres plusieurs echecs, ne pas ralentir chaque transition.
+  if ((int32_t)(millis() - meteoProchaineTentativeMs) < 0) {
+    return;
+  }
+
+  bool cacheFrais = meteo.valide &&
+                    (millis() - meteo.recuMs) <= METEO_CACHE_MAX_MS;
+
+  if (!cacheFrais) {
+    recupererMeteo();
+  }
+
+  if (!meteoDisponible()) {
+    Serial.println("Meteo indisponible : affichage ignore.");
+
+    echecsMeteo++;
+
+    if (echecsMeteo >= 3) {
+      echecsMeteo = 0;
+      meteoProchaineTentativeMs = millis() + METEO_RETRY_DELAY_MS;
+      Serial.println(
+        "Meteo : pause de 10 minutes apres 3 echecs."
+      );
+    }
+
+    return;
+  }
+
+  echecsMeteo = 0;
+
+  Serial.printf(
+    "Meteo affichee pendant %u secondes.\n",
+    (unsigned int)(METEO_DUREE_MS / 1000)
+  );
+
+  afficherMeteo();
+
+  uint32_t fin = millis() + METEO_DUREE_MS;
+
+  while ((int32_t)(millis() - fin) < 0) {
+    if (boutonTactilePresse()) {
+      Serial.println("Bouton tactile : fin de la meteo.");
+      return;
+    }
+
+    delay(TOUCH_POLL_MS);
+  }
 }
 
 // ============================================================
@@ -535,6 +1003,9 @@ void setup() {
 
   Serial.println("Carte SD initialisee.");
 
+  chargerConfiguration();
+  demarrerWiFi();
+
   scannerGIFs();
   afficherListeGIFs();
 
@@ -590,6 +1061,9 @@ void loop() {
         "%u lectures terminees : passage automatique au GIF suivant.\n",
         (unsigned int)bouclesGIF
       );
+
+      // Meteo entre deux GIF (30 s, ecourtee par un appui tactile).
+      afficherMeteoTransition();
 
       afficherGIFSuivant();
       return;
