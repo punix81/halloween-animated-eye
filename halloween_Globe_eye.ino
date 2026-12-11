@@ -2,12 +2,16 @@
 #include <SD.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_GC9A01A.h>
+#include <Fonts/FreeSansBold9pt7b.h>
+#include <Fonts/FreeSansBold12pt7b.h>
+#include <Fonts/FreeSansBold18pt7b.h>
 #include <AnimatedGIF.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <ArduinoJson.h>
 #include <time.h>
+#include <math.h>
 
 // ============================================================
 // Bus SPI materiel partage
@@ -58,8 +62,8 @@ const char* CONFIG_PATH = "/config.json";
 // ============================================================
 
 const uint32_t CRYPTO_DUREE_MS = 30000;       // Affichage par defaut.
-const uint32_t CRYPTO_REFRESH_MS = 15000;     // Rafraichissement "live".
-const uint32_t CRYPTO_CACHE_MAX_MS = 300000;  // 5 min sans nouvel appel.
+const uint32_t CRYPTO_REFRESH_MS = 60000;     // Une requete groupee par minute.
+const uint32_t CRYPTO_ERROR_RETRY_MS = 30000; // Reessai apres erreur reseau.
 const uint32_t CRYPTO_MAX_AGE_MS = 900000;    // 15 min maximum pour afficher.
 const uint32_t CRYPTO_RETRY_DELAY_MS = 600000;  // Pause apres 3 echecs.
 const uint16_t COULEUR_ETHEREUM = 0x63FD;     // Bleu Ethereum.
@@ -201,12 +205,12 @@ struct Crypto {
   uint16_t couleur;
   uint32_t dureeMs;
   bool valide;
-  float chf;
-  float usd;
-  float variation24h;
+  double chf;
+  double usd;
+  double variation24h;
+  bool variationValide;
+  uint32_t sourceTimestamp;
   uint32_t recuMs;
-  uint8_t echecs;
-  uint32_t prochaineTentativeMs;
 
   Crypto()
     : couleur(GC9A01A_ORANGE),
@@ -214,10 +218,10 @@ struct Crypto {
       valide(false),
       chf(0.0f),
       usd(0.0f),
-      variation24h(0.0f),
-      recuMs(0),
-      echecs(0),
-      prochaineTentativeMs(0) {
+      variation24h(0.0),
+      variationValide(false),
+      sourceTimestamp(0),
+      recuMs(0) {
     id[0] = '\0';
     nom[0] = '\0';
     symbole[0] = '\0';
@@ -227,6 +231,14 @@ struct Crypto {
 // Cryptomonnaies creees depuis le tableau "cryptos" de /config.json.
 Crypto cryptos[MAX_CRYPTOS];
 uint8_t nombreCryptos = 0;
+
+// Le quota et le delai de reessai sont partages par toutes les cryptos.
+bool cryptoTentativeFaite = false;
+bool cryptoErreurReseau = false;
+uint32_t cryptoDerniereTentativeMs = 0;
+uint32_t cryptoDelaiTentativeMs = CRYPTO_REFRESH_MS;
+uint8_t cryptoEchecs = 0;
+char cryptoEtat[24] = "ATTENTE RESEAU";
 
 // Valeurs par defaut des cryptos les plus courantes : l'utilisateur peut
 // ne renseigner que l'identifiant CoinGecko ("id") dans config.json.
@@ -1013,123 +1025,177 @@ void afficherTexteCentre(
   tft.print(texte);
 }
 
+// Interface HUD commune aux deux fenetres. Rendu vectoriel sans framebuffer.
+const uint16_t HUD_FOND = 0x0843;     // Bleu nuit.
+const uint16_t HUD_GRILLE = 0x10C7;
+const uint16_t HUD_CYAN = 0x2FDF;
+const uint16_t HUD_MAGENTA = 0xF91B;
+const uint16_t HUD_BLANC = 0xEFFF;
+const uint16_t HUD_GRIS = 0x8496;
+const uint16_t HUD_VERT = 0x47F5;
+const uint16_t HUD_ROUGE = 0xFAAA;
+
+void dessinerArcHUD(int16_t cx, int16_t cy, int16_t rayon,
+                    int16_t debut, int16_t fin, uint16_t couleur) {
+  for (int16_t angle = debut; angle < fin; angle += 3) {
+    float a = angle * 0.017453293f;
+    float b = (angle + 3 < fin ? angle + 3 : fin) * 0.017453293f;
+    tft.drawLine(cx + lroundf(cosf(a) * rayon),
+                 cy + lroundf(sinf(a) * rayon),
+                 cx + lroundf(cosf(b) * rayon),
+                 cy + lroundf(sinf(b) * rayon), couleur);
+  }
+}
+
+// Centre une police GFX selon ses vrais contours et reduit les textes longs.
+// Les coordonnees y designent le haut visible, pas la ligne de base GFX.
+void texteHUD(const char* texte, int16_t y, uint16_t couleur,
+              const GFXfont* police, uint16_t largeurMax) {
+  int16_t x1, y1;
+  uint16_t largeur, hauteur;
+  tft.setFont(police);
+  tft.setTextSize(1);
+  tft.getTextBounds(texte, 0, 0, &x1, &y1, &largeur, &hauteur);
+  if (largeur > largeurMax && police == &FreeSansBold18pt7b) {
+    tft.setFont(&FreeSansBold12pt7b);
+    tft.getTextBounds(texte, 0, 0, &x1, &y1, &largeur, &hauteur);
+  }
+  if (largeur > largeurMax) {
+    tft.setFont(&FreeSansBold9pt7b);
+    tft.getTextBounds(texte, 0, 0, &x1, &y1, &largeur, &hauteur);
+  }
+  if (largeur > largeurMax) {
+    tft.setFont(nullptr);
+    tft.getTextBounds(texte, 0, 0, &x1, &y1, &largeur, &hauteur);
+  }
+  tft.setTextColor(couleur);
+  tft.setCursor(120 - largeur / 2 - x1, y - y1);
+  tft.print(texte);
+  tft.setFont(nullptr);
+}
+
+void dessinerCadreHUD(const char* rubrique, uint16_t accent) {
+  tft.fillScreen(HUD_FOND);
+  tft.setFont(nullptr);
+  tft.setTextWrap(false);
+  tft.setTextSize(1);
+
+  // Trame discrete sur les flancs ; centre libre autour des valeurs.
+  for (int16_t y = 72; y <= 168; y += 12) {
+    tft.drawFastHLine(20, y, 12, HUD_GRILLE);
+    tft.drawFastHLine(208, y, 12, HUD_GRILLE);
+  }
+  tft.drawCircle(120, 120, 115, HUD_GRILLE);
+  dessinerArcHUD(120, 120, 112, 192, 246, HUD_CYAN);
+  dessinerArcHUD(120, 120, 112, 282, 330, HUD_MAGENTA);
+  dessinerArcHUD(120, 120, 112, 12, 66, HUD_CYAN);
+  dessinerArcHUD(120, 120, 112, 102, 150, HUD_MAGENTA);
+  for (int16_t angle = 0; angle < 360; angle += 15) {
+    float a = angle * 0.017453293f;
+    tft.drawLine(120 + lroundf(cosf(a) * 106),
+                 120 + lroundf(sinf(a) * 106),
+                 120 + lroundf(cosf(a) * 109),
+                 120 + lroundf(sinf(a) * 109), HUD_GRIS);
+  }
+  afficherTexteCentre(rubrique, 25, 1, HUD_CYAN);
+  tft.drawFastHLine(70, 39, 72, HUD_GRILLE);
+  tft.drawFastHLine(145, 39, 25, accent);
+  // Reperes de visee autour de la valeur principale.
+  for (int16_t x = 37; x <= 197; x += 160) {
+    tft.drawFastVLine(x, 112, 17, accent);
+    tft.drawFastHLine(x == 37 ? x : x - 5, 112, 6, accent);
+    tft.drawFastHLine(x == 37 ? x : x - 5, 128, 6, accent);
+  }
+}
+
+void afficherFraicheurHUD(uint32_t recuMs, const char* source) {
+  char texte[32];
+  uint32_t minutes = (millis() - recuMs) / 60000;
+  snprintf(texte, sizeof(texte), "MAJ %lu MIN", (unsigned long)minutes);
+  afficherTexteCentre(source, 205, 1, HUD_GRIS);
+  afficherTexteCentre(texte, 217, 1, HUD_CYAN);
+}
+
 void dessinerNuage(int16_t cx, int16_t cy, uint16_t couleur) {
-  tft.fillCircle(cx - 10, cy + 2, 10, couleur);
-  tft.fillCircle(cx + 2, cy - 5, 12, couleur);
-  tft.fillCircle(cx + 15, cy + 2, 9, couleur);
-  tft.fillRect(cx - 10, cy + 2, 25, 10, couleur);
+  dessinerArcHUD(cx - 14, cy + 2, 8, 90, 260, couleur);
+  dessinerArcHUD(cx, cy - 3, 13, 200, 345, couleur);
+  dessinerArcHUD(cx + 16, cy + 3, 7, 260, 450, couleur);
+  tft.drawFastHLine(cx - 14, cy + 10, 31, couleur);
 }
 
 void dessinerIconeMeteo(int code, int16_t cx, int16_t cy) {
-  // Soleil.
-  if (code == 0 || code == 1) {
-    tft.fillCircle(cx, cy, 13, GC9A01A_YELLOW);
-    tft.drawLine(cx, cy - 24, cx, cy - 17, GC9A01A_YELLOW);
-    tft.drawLine(cx, cy + 17, cx, cy + 24, GC9A01A_YELLOW);
-    tft.drawLine(cx - 24, cy, cx - 17, cy, GC9A01A_YELLOW);
-    tft.drawLine(cx + 17, cy, cx + 24, cy, GC9A01A_YELLOW);
-    tft.drawLine(cx - 17, cy - 17, cx - 12, cy - 12, GC9A01A_YELLOW);
-    tft.drawLine(cx + 12, cy + 12, cx + 17, cy + 17, GC9A01A_YELLOW);
-    tft.drawLine(cx - 17, cy + 17, cx - 12, cy + 12, GC9A01A_YELLOW);
-    tft.drawLine(cx + 12, cy - 12, cx + 17, cy - 17, GC9A01A_YELLOW);
+  if (code == 0 || code == 1 || code == 2) {
+    int16_t sx = code == 2 ? cx + 12 : cx;
+    int16_t sy = code == 2 ? cy - 10 : cy;
+    int16_t rayon = code == 2 ? 7 : 12;
+    tft.drawCircle(sx, sy, rayon, HUD_CYAN);
+    tft.drawCircle(sx, sy, rayon - 3, HUD_GRILLE);
+    for (int16_t angle = 0; angle < 360; angle += 45) {
+      float a = angle * 0.017453293f;
+      tft.drawLine(sx + lroundf(cosf(a) * (rayon + 4)),
+                   sy + lroundf(sinf(a) * (rayon + 4)),
+                   sx + lroundf(cosf(a) * (rayon + 8)),
+                   sy + lroundf(sinf(a) * (rayon + 8)), HUD_CYAN);
+    }
+    if (code != 2) return;
+    dessinerNuage(cx - 7, cy + 5, HUD_BLANC);
     return;
   }
-
-  // Soleil derriere un nuage.
-  if (code == 2) {
-    tft.fillCircle(cx + 11, cy - 11, 8, GC9A01A_YELLOW);
-    dessinerNuage(cx - 2, cy + 4, GC9A01A_WHITE);
-    return;
-  }
-
-  if (code == 3) {
-    dessinerNuage(cx, cy, GC9A01A_WHITE);
-    return;
-  }
-
   if (code == 45 || code == 48) {
     for (int8_t i = -1; i <= 1; i++) {
-      tft.drawLine(
-        cx - 22,
-        cy + i * 10,
-        cx + 22,
-        cy + i * 10,
-        GC9A01A_LIGHTGREY
-      );
+      tft.drawFastHLine(cx - 21 + (i == 0 ? 5 : 0), cy + i * 9,
+                       38, i == 0 ? HUD_MAGENTA : HUD_CYAN);
     }
     return;
   }
-
-  // Neige.
   if ((code >= 71 && code <= 77) || code == 85 || code == 86) {
-    tft.drawLine(cx - 16, cy, cx + 16, cy, GC9A01A_CYAN);
-    tft.drawLine(cx, cy - 16, cx, cy + 16, GC9A01A_CYAN);
-    tft.drawLine(cx - 11, cy - 11, cx + 11, cy + 11, GC9A01A_CYAN);
-    tft.drawLine(cx - 11, cy + 11, cx + 11, cy - 11, GC9A01A_CYAN);
+    for (int16_t angle = 0; angle < 360; angle += 60) {
+      float a = angle * 0.017453293f;
+      int16_t x = cx + lroundf(cosf(a) * 18);
+      int16_t y = cy + lroundf(sinf(a) * 18);
+      tft.drawLine(cx, cy, x, y, HUD_CYAN);
+      for (int8_t cote = -1; cote <= 1; cote += 2) {
+        float b = (angle + 180 + cote * 45) * 0.017453293f;
+        tft.drawLine(x, y, x + lroundf(cosf(b) * 7),
+                     y + lroundf(sinf(b) * 7), HUD_CYAN);
+      }
+    }
     return;
   }
-
-  // Orage.
+  if (code < 0) {
+    texteHUD("?", cy - 12, HUD_GRIS, &FreeSansBold18pt7b, 50);
+    return;
+  }
+  dessinerNuage(cx, cy - 6, HUD_BLANC);
+  if (code == 3) return;
   if (code >= 95) {
-    dessinerNuage(cx, cy - 4, GC9A01A_WHITE);
-    tft.drawLine(cx + 2, cy + 8, cx - 4, cy + 16, GC9A01A_YELLOW);
-    tft.drawLine(cx - 4, cy + 16, cx + 3, cy + 16, GC9A01A_YELLOW);
-    tft.drawLine(cx + 3, cy + 16, cx - 3, cy + 24, GC9A01A_YELLOW);
+    tft.fillTriangle(cx + 3, cy + 4, cx - 6, cy + 15,
+                     cx + 3, cy + 15, HUD_MAGENTA);
+    tft.fillTriangle(cx - 3, cy + 13, cx + 6, cy + 13,
+                     cx - 3, cy + 23, HUD_MAGENTA);
     return;
   }
-
-  // Pluie, bruine et averses.
-  dessinerNuage(cx, cy - 4, GC9A01A_WHITE);
-
-  int16_t longueur = (code >= 51 && code <= 57) ? 7 : 12;
-
   for (int8_t i = -1; i <= 1; i++) {
-    tft.drawLine(
-      cx + i * 9,
-      cy + 10,
-      cx + i * 9 - 3,
-      cy + 10 + longueur,
-      GC9A01A_BLUE
-    );
+    tft.drawLine(cx + i * 12, cy + 9, cx + i * 12 - 4, cy + 19, HUD_CYAN);
   }
 }
 
 void afficherMeteo() {
-  tft.fillScreen(GC9A01A_BLACK);
-  tft.setTextWrap(false);
+  dessinerCadreHUD("ATMOSPHERE / METEO", HUD_MAGENTA);
+  texteHUD(config.lieu, 47, HUD_BLANC, &FreeSansBold9pt7b, 178);
+  dessinerIconeMeteo(meteo.code, 120, 84);
 
-  afficherTexteCentre("METEO", 14, 1, GC9A01A_CYAN);
+  char texte[40];
+  snprintf(texte, sizeof(texte), "%.1f", meteo.temperature);
+  texteHUD(texte, 113, HUD_BLANC, &FreeSansBold18pt7b, 152);
+  afficherTexteCentre("CELSIUS", 145, 1, HUD_CYAN);
+  texteHUD(libelleMeteo(meteo.code), 160, HUD_BLANC, nullptr, 184);
 
-  uint8_t tailleLieu = strlen(config.lieu) > 12 ? 1 : 2;
-
-  afficherTexteCentre(
-    config.lieu,
-    tailleLieu == 2 ? 30 : 36,
-    tailleLieu,
-    GC9A01A_WHITE
-  );
-
-  dessinerIconeMeteo(meteo.code, 120, 80);
-
-  char texte[32];
-
-  snprintf(texte, sizeof(texte), "%.1f C", meteo.temperature);
-  afficherTexteCentre(texte, 112, 4, GC9A01A_WHITE);
-
-  afficherTexteCentre(
-    libelleMeteo(meteo.code),
-    154,
-    1,
-    GC9A01A_CYAN
-  );
-
-  snprintf(
-    texte,
-    sizeof(texte),
-    "Ressenti %.1f C",
-    meteo.ressenti
-  );
-  afficherTexteCentre(texte, 176, 1, GC9A01A_LIGHTGREY);
+  tft.fillRoundRect(53, 177, 134, 21, 5, HUD_GRILLE);
+  tft.drawRoundRect(53, 177, 134, 21, 5, HUD_MAGENTA);
+  snprintf(texte, sizeof(texte), "RESSENTI %.1f C", meteo.ressenti);
+  afficherTexteCentre(texte, 184, 1, HUD_BLANC);
+  afficherFraicheurHUD(meteo.recuMs, "OPEN-METEO");
 }
 
 bool recupererMeteo() {
@@ -1323,274 +1389,265 @@ bool assurerHeure(uint16_t delaiMaxMs) {
   return true;
 }
 
-void formaterMontant(float valeur, char* sortie, size_t taille) {
-  char brut[16];
-  snprintf(brut, sizeof(brut), "%.0f", valeur);
-
-  size_t longueur = strlen(brut);
+// Conserve les centimes et davantage de decimales pour les petits cours.
+void formaterMontant(double valeur, char* sortie, size_t taille) {
+  if (taille == 0) return;
+  if (!isfinite(valeur) || valeur < 0.0) {
+    snprintf(sortie, taille, "--");
+    return;
+  }
+  if (valeur >= 1e12 || (valeur > 0.0 && valeur < 1e-8)) {
+    snprintf(sortie, taille, "%.4g", valeur);
+    return;
+  }
+  uint8_t decimales = valeur >= 1.0 ? 2 : valeur >= 0.01 ? 4 :
+                      valeur >= 0.0001 ? 6 : 8;
+  char brut[48];
+  snprintf(brut, sizeof(brut), "%.*f", decimales, valeur);
+  const char* point = strchr(brut, '.');
+  size_t entiers = point ? static_cast<size_t>(point - brut) : strlen(brut);
   size_t position = 0;
-
-  for (size_t i = 0; i < longueur && position + 1 < taille; i++) {
-    if (i > 0 && ((longueur - i) % 3) == 0) {
+  for (size_t i = 0; brut[i] && position + 1 < taille; i++) {
+    if (i > 0 && i < entiers && ((entiers - i) % 3) == 0) {
       sortie[position++] = ' ';
-
-      if (position + 1 >= taille) {
-        break;
-      }
+      if (position + 1 >= taille) break;
     }
-
     sortie[position++] = brut[i];
   }
-
   sortie[position] = '\0';
 }
 
-bool recupererCrypto(Crypto& crypto) {
-  if (!assurerWiFi(5000)) {
-    return false;
-  }
+uint32_t ageCoursCrypto(const Crypto& crypto, time_t maintenant) {
+  if (crypto.sourceTimestamp == 0 || maintenant < 1700000000) return UINT32_MAX;
+  return maintenant > crypto.sourceTimestamp ?
+         static_cast<uint32_t>(maintenant - crypto.sourceTimestamp) : 0;
+}
 
-  if (!assurerHeure(8000)) {
+bool cryptoDisponible(const Crypto& crypto) {
+  return crypto.valide &&
+         ageCoursCrypto(crypto, time(nullptr)) <= CRYPTO_MAX_AGE_MS / 1000;
+}
+
+// Une reponse partielle ou mal typee ne doit jamais remplacer un cours par 0.
+bool appliquerCoursCrypto(Crypto& crypto, JsonObjectConst cours,
+                          time_t maintenant, uint32_t receptionMs) {
+  if (!cours["chf"].is<double>() || !cours["usd"].is<double>() ||
+      !cours["last_updated_at"].is<uint32_t>()) return false;
+  double chf = cours["chf"].as<double>();
+  double usd = cours["usd"].as<double>();
+  uint32_t timestamp = cours["last_updated_at"].as<uint32_t>();
+  if (!isfinite(chf) || !isfinite(usd) || chf <= 0.0 || usd <= 0.0 ||
+      maintenant < 1700000000 || timestamp == 0 ||
+      static_cast<int64_t>(timestamp) > static_cast<int64_t>(maintenant) + 60 ||
+      (maintenant > timestamp && maintenant - timestamp > CRYPTO_MAX_AGE_MS / 1000) ||
+      (crypto.valide && timestamp < crypto.sourceTimestamp)) return false;
+
+  crypto.chf = chf;
+  crypto.usd = usd;
+  crypto.variationValide = cours["chf_24h_change"].is<double>() &&
+                          isfinite(cours["chf_24h_change"].as<double>());
+  crypto.variation24h = crypto.variationValide ? cours["chf_24h_change"].as<double>() : 0.0;
+  crypto.sourceTimestamp = timestamp;
+  crypto.recuMs = receptionMs;
+  crypto.valide = true;
+  return true;
+}
+
+void signalerEchecCrypto(uint32_t delaiImposeMs) {
+  cryptoErreurReseau = true;
+  if (cryptoEchecs < 3) cryptoEchecs++;
+  cryptoDelaiTentativeMs = delaiImposeMs ? delaiImposeMs :
+    (cryptoEchecs >= 3 ? CRYPTO_RETRY_DELAY_MS : CRYPTO_ERROR_RETRY_MS);
+  Serial.printf("CoinGecko : prochain essai dans %lu secondes.\n",
+                (unsigned long)(cryptoDelaiTentativeMs / 1000));
+}
+
+bool requeteCryptoAutorisee(uint32_t maintenantMs) {
+  return !cryptoTentativeFaite ||
+    maintenantMs - cryptoDerniereTentativeMs >= cryptoDelaiTentativeMs;
+}
+
+// Une seule requete pour toutes les fenetres actives, meme si display = 10 s.
+bool recupererCryptos() {
+  uint32_t debut = millis();
+  if (!requeteCryptoAutorisee(debut)) return false;
+
+  char ids[MAX_CRYPTOS * CRYPTO_ID_MAX] = "";
+  for (uint8_t i = 0; i < nombreCryptos; i++) {
+    if (cryptos[i].dureeMs == 0) continue;
+    if (ids[0]) strlcat(ids, ",", sizeof(ids));
+    strlcat(ids, cryptos[i].id, sizeof(ids));
+  }
+  if (!ids[0]) return false;
+  cryptoTentativeFaite = true;
+  cryptoDerniereTentativeMs = debut;
+
+  if (!assurerWiFi(5000) || !assurerHeure(8000)) {
+    strlcpy(cryptoEtat, "RESEAU / HEURE", sizeof(cryptoEtat));
+    signalerEchecCrypto(0);
     return false;
   }
 
   WiFiClientSecure client;
   client.setCACert(CA_ISRG);
-
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(8000);
-
-  char url[160];
-
-  snprintf(
-    url,
-    sizeof(url),
+  char url[560];
+  snprintf(url, sizeof(url),
     "https://api.coingecko.com/api/v3/simple/price"
-    "?ids=%s&vs_currencies=chf,usd"
-    "&include_24hr_change=true",
-    crypto.id
-  );
-
+    "?ids=%s&vs_currencies=chf,usd&include_24hr_change=true"
+    "&include_last_updated_at=true&precision=full", ids);
   if (!http.begin(client, url)) {
-    Serial.printf(
-      "%s : impossible de preparer la requete.\n",
-      crypto.nom
-    );
+    strlcpy(cryptoEtat, "ERREUR HTTPS", sizeof(cryptoEtat));
+    signalerEchecCrypto(0);
     return false;
   }
-
+  const char* entetes[] = {"Retry-After"};
+  http.collectHeaders(entetes, 1);
   int codeHTTP = http.GET();
-
   if (codeHTTP != HTTP_CODE_OK) {
-    Serial.printf(
-      "%s : echec HTTP (%d).\n",
-      crypto.nom,
-      codeHTTP
-    );
+    Serial.printf("CoinGecko : echec HTTP (%d).\n", codeHTTP);
+    snprintf(cryptoEtat, sizeof(cryptoEtat), "HTTP %d", codeHTTP);
+    uint32_t delaiMs = 0;
+    if (codeHTTP == 429) {
+      long secondes = http.header("Retry-After").toInt();
+      // Un Retry-After absent/non numerique impose une pause de 10 minutes.
+      if (secondes <= 0) secondes = CRYPTO_RETRY_DELAY_MS / 1000;
+      if (secondes < 60) secondes = 60;
+      if (secondes > 3600) secondes = 3600;
+      delaiMs = static_cast<uint32_t>(secondes) * 1000;
+    }
     http.end();
+    signalerEchecCrypto(delaiMs);
     return false;
   }
-
   String charge = http.getString();
   http.end();
-
 #if ARDUINOJSON_VERSION_MAJOR >= 7
   JsonDocument doc;
 #else
-  DynamicJsonDocument doc(1024);
+  DynamicJsonDocument doc(8192);
 #endif
-
   DeserializationError erreur = deserializeJson(doc, charge);
-
-  if (erreur) {
-    Serial.printf(
-      "%s : reponse JSON invalide (%s).\n",
-      crypto.nom,
-      erreur.c_str()
-    );
+  if (erreur || !doc.is<JsonObject>()) {
+    Serial.println("CoinGecko : reponse JSON invalide.");
+    strlcpy(cryptoEtat, "JSON INVALIDE", sizeof(cryptoEtat));
+    signalerEchecCrypto(0);
     return false;
   }
 
-  JsonObject b = doc[crypto.id];
-
-  if (b.isNull() || b["chf"].isNull() || b["usd"].isNull()) {
-    Serial.printf(
-      "%s : donnees absentes de la reponse.\n",
-      crypto.nom
-    );
+  time_t maintenant = time(nullptr);
+  uint8_t recus = 0;
+  uint8_t attendus = 0;
+  for (uint8_t i = 0; i < nombreCryptos; i++) {
+    Crypto& crypto = cryptos[i];
+    if (crypto.dureeMs == 0) continue;
+    attendus++;
+    if (!appliquerCoursCrypto(crypto, doc[crypto.id].as<JsonObjectConst>(),
+                             maintenant, millis())) {
+      Serial.printf("%s : cours absent, invalide ou trop ancien.\n", crypto.id);
+      continue;
+    }
+    recus++;
+    Serial.printf("CoinGecko %s : %.8f CHF / %.8f USD ; source=%lu ; age=%lu s.\n",
+                  crypto.id, crypto.chf, crypto.usd,
+                  (unsigned long)crypto.sourceTimestamp,
+                  (unsigned long)ageCoursCrypto(crypto, maintenant));
+  }
+  if (recus == 0) {
+    strlcpy(cryptoEtat, "COURS INVALIDES", sizeof(cryptoEtat));
+    signalerEchecCrypto(0);
     return false;
   }
-
-  crypto.chf = b["chf"].as<float>();
-  crypto.usd = b["usd"].as<float>();
-  crypto.variation24h = b["chf_24h_change"] | 0.0f;
-  crypto.recuMs = millis();
-  crypto.valide = true;
-
-  Serial.printf(
-    "%s : %.0f CHF / %.0f USD (%.2f %% sur 24 h).\n",
-    crypto.nom,
-    crypto.chf,
-    crypto.usd,
-    crypto.variation24h
-  );
-
+  cryptoEchecs = 0;
+  cryptoErreurReseau = recus != attendus;
+  strlcpy(cryptoEtat, recus == attendus ? "OK" : "REPONSE PARTIELLE", sizeof(cryptoEtat));
+  cryptoDelaiTentativeMs = CRYPTO_REFRESH_MS;
   return true;
 }
 
-void afficherCrypto(Crypto& crypto) {
-  tft.fillScreen(GC9A01A_BLACK);
-  tft.setTextWrap(false);
-
-  afficherTexteCentre(crypto.nom, 14, 1, crypto.couleur);
-
-  // Logo simplifie : disque colore avec l'initiale du symbole.
-  tft.fillCircle(120, 74, 18, crypto.couleur);
-
-  // Centrer le symbole dans le disque (taille 2 des qu'il depasse
-  // un caractere, pour rester dans le cercle).
-  int16_t x1 = 0;
-  int16_t y1 = 0;
-  uint16_t largeurSymbole = 0;
-  uint16_t hauteurSymbole = 0;
-
-  size_t longueurSymbole = strlen(crypto.symbole);
-  uint8_t tailleSymbole = 3;
-
-  if (longueurSymbole == 2) {
-    tailleSymbole = 2;
-  } else if (longueurSymbole > 2) {
-    tailleSymbole = 1;
+void afficherStatutCrypto(const Crypto& crypto) {
+  char texte[40];
+  // Efface uniquement le statut pour actualiser l'age sans scintillement.
+  tft.fillRect(64, 217, 112, 8, HUD_FOND);
+  uint32_t age = ageCoursCrypto(crypto, time(nullptr));
+  const char* statut = cryptoErreurReseau ? "CACHE" : age > 120 ? "RETARD" : "COURS";
+  if (age < 120) {
+    snprintf(texte, sizeof(texte), "%s %lu S", statut, (unsigned long)age);
+  } else {
+    snprintf(texte, sizeof(texte), "%s %lu MIN", statut, (unsigned long)(age / 60));
   }
+  afficherTexteCentre("COINGECKO", 205, 1, HUD_GRIS);
+  afficherTexteCentre(texte, 217, 1, age > 120 || cryptoErreurReseau ? HUD_ROUGE : HUD_CYAN);
+}
 
-  tft.setTextSize(tailleSymbole);
-  tft.getTextBounds(
-    crypto.symbole,
-    0,
-    0,
-    &x1,
-    &y1,
-    &largeurSymbole,
-    &hauteurSymbole
-  );
-  tft.setTextColor(GC9A01A_BLACK);
-  tft.setCursor(
-    120 - largeurSymbole / 2 - x1,
-    74 - hauteurSymbole / 2 - y1
-  );
-  tft.print(crypto.symbole);
+void afficherCrypto(Crypto& crypto) {
+  dessinerCadreHUD("MARCHE / CRYPTO", crypto.couleur);
+  texteHUD(crypto.nom, 47, HUD_BLANC, &FreeSansBold9pt7b, 178);
+
+  // Embleme en anneaux : le symbole et sa couleur restent configurables.
+  tft.drawCircle(120, 83, 17, HUD_GRILLE);
+  dessinerArcHUD(120, 83, 19, 205, 350, crypto.couleur);
+  dessinerArcHUD(120, 83, 19, 25, 170, HUD_MAGENTA);
+  texteHUD(crypto.symbole, 77, crypto.couleur, &FreeSansBold9pt7b, 27);
+  tft.drawFastHLine(70, 83, 22, HUD_GRILLE);
+  tft.drawFastHLine(148, 83, 22, HUD_GRILLE);
 
   char montant[24];
   char texte[40];
-
   formaterMontant(crypto.chf, montant, sizeof(montant));
-  snprintf(texte, sizeof(texte), "%s CHF", montant);
-  afficherTexteCentre(texte, 100, 3, GC9A01A_WHITE);
-
+  texteHUD(montant, 113, HUD_BLANC, &FreeSansBold18pt7b, 152);
+  afficherTexteCentre("CHF", 145, 1, HUD_CYAN);
   formaterMontant(crypto.usd, montant, sizeof(montant));
-  snprintf(texte, sizeof(texte), "~ %s USD", montant);
-  afficherTexteCentre(texte, 138, 1, GC9A01A_LIGHTGREY);
+  snprintf(texte, sizeof(texte), "%s USD", montant);
+  afficherTexteCentre(texte, 160, 1, HUD_GRIS);
 
-  snprintf(
-    texte,
-    sizeof(texte),
-    "24 h : %+.2f %%",
-    crypto.variation24h
-  );
-  afficherTexteCentre(
-    texte,
-    158,
-    1,
-    crypto.variation24h >= 0.0f ? GC9A01A_GREEN : GC9A01A_RED
-  );
-
-  afficherTexteCentre("LIVE", 182, 1, crypto.couleur);
+  uint16_t tendance = !crypto.variationValide ? HUD_GRIS :
+    (crypto.variation24h >= 0.0 ? HUD_VERT : HUD_ROUGE);
+  tft.fillRoundRect(53, 177, 134, 21, 5, HUD_GRILLE);
+  tft.drawRoundRect(53, 177, 134, 21, 5, tendance);
+  if (crypto.variationValide) {
+    snprintf(texte, sizeof(texte), "24H  %+.2f %%", crypto.variation24h);
+  } else {
+    snprintf(texte, sizeof(texte), "24H  --");
+  }
+  afficherTexteCentre(texte, 184, 1, tendance);
+  afficherStatutCrypto(crypto);
 }
 
-bool cryptoDisponible(Crypto& crypto) {
-  return crypto.valide &&
-         (millis() - crypto.recuMs) <= CRYPTO_MAX_AGE_MS;
+void afficherCryptoIndisponible(const Crypto& crypto) {
+  dessinerCadreHUD("MARCHE / CRYPTO", crypto.couleur);
+  texteHUD(crypto.nom, 47, HUD_BLANC, &FreeSansBold9pt7b, 178);
+  texteHUD("--", 113, HUD_GRIS, &FreeSansBold18pt7b, 152);
+  afficherTexteCentre("COURS INDISPONIBLE", 160, 1, HUD_ROUGE);
+  afficherTexteCentre(cryptoEtat, 184, 1, HUD_GRIS);
+  afficherTexteCentre("COINGECKO", 205, 1, HUD_GRIS);
 }
 
-// Affiche une cryptomonnaie pendant dureeMs, avec rafraichissement
-// du cours toutes les CRYPTO_REFRESH_MS millisecondes.
 void afficherCryptoTransition(Crypto& crypto, uint32_t dureeMs) {
-  if (!config.wifiConfiguree) {
-    return;
-  }
+  if (!config.wifiConfiguree || dureeMs == 0) return;
+  recupererCryptos();
+  bool disponible = cryptoDisponible(crypto);
+  if (disponible) afficherCrypto(crypto);
+  else afficherCryptoIndisponible(crypto);
 
-  if (dureeMs == 0) {
-    Serial.printf(
-      "%s : affichage desactive.\n",
-      crypto.nom
-    );
-    return;
-  }
-
-  if ((int32_t)(millis() - crypto.prochaineTentativeMs) < 0) {
-    return;
-  }
-
-  bool cacheFrais = crypto.valide &&
-                    (millis() - crypto.recuMs) <= CRYPTO_CACHE_MAX_MS;
-
-  if (!cacheFrais) {
-    recupererCrypto(crypto);
-  }
-
-  if (!cryptoDisponible(crypto)) {
-    Serial.printf(
-      "%s indisponible : affichage ignore.\n",
-      crypto.nom
-    );
-
-    crypto.echecs++;
-
-    if (crypto.echecs >= 3) {
-      crypto.echecs = 0;
-      crypto.prochaineTentativeMs =
-        millis() + CRYPTO_RETRY_DELAY_MS;
-      Serial.printf(
-        "%s : pause de 10 minutes apres 3 echecs.\n",
-        crypto.nom
-      );
+  // Poll local uniquement : recupererCryptos gere le quota global d'appels.
+  uint32_t debut = millis();
+  uint32_t dernierAffichageMs = debut;
+  while (millis() - debut < dureeMs) {
+    if (boutonTactilePresse()) return;
+    bool nouveauCours = recupererCryptos();
+    bool encoreDisponible = cryptoDisponible(crypto);
+    if (nouveauCours || encoreDisponible != disponible) {
+      if (encoreDisponible) afficherCrypto(crypto);
+      else afficherCryptoIndisponible(crypto);
+      disponible = encoreDisponible;
+      dernierAffichageMs = millis();
+    } else if (disponible && millis() - dernierAffichageMs >= 1000) {
+      afficherStatutCrypto(crypto);
+      dernierAffichageMs = millis();
     }
-
-    return;
-  }
-
-  crypto.echecs = 0;
-
-  Serial.printf(
-    "%s affiche pendant %u secondes (%.0f CHF).\n",
-    crypto.nom,
-    (unsigned int)(dureeMs / 1000),
-    crypto.chf
-  );
-
-  afficherCrypto(crypto);
-
-  uint32_t fin = millis() + dureeMs;
-  uint32_t prochaineMaj = millis() + CRYPTO_REFRESH_MS;
-
-  while ((int32_t)(millis() - fin) < 0) {
-    if (boutonTactilePresse()) {
-      Serial.printf(
-        "Bouton tactile : fin de %s.\n",
-        crypto.nom
-      );
-      return;
-    }
-
-    if ((int32_t)(millis() - prochaineMaj) >= 0) {
-      if (recupererCrypto(crypto)) {
-        afficherCrypto(crypto);
-      }
-
-      prochaineMaj = millis() + CRYPTO_REFRESH_MS;
-    }
-
     delay(TOUCH_POLL_MS);
   }
 }

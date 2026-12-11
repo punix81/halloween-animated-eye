@@ -123,7 +123,7 @@ const uint8_t GIF_LOOPS_PER_FILE = 5;
 const uint16_t TOUCH_DEBOUNCE_MS = 60;
 const uint32_t METEO_DUREE_MS = 30000;
 const uint32_t CRYPTO_DUREE_MS = 30000;
-const uint32_t CRYPTO_REFRESH_MS = 15000;
+const uint32_t CRYPTO_REFRESH_MS = 60000;
 ```
 
 Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléversement.
@@ -136,7 +136,7 @@ Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléverseme
 
 `CRYPTO_DUREE_MS` est la valeur par défaut de la durée d’affichage d’une fenêtre crypto (`30000 ms`, soit 30 secondes). Elle est remplacée, pour chaque cryptomonnaie, par le paramètre `display` de `/config.json`.
 
-`CRYPTO_REFRESH_MS` contrôle le rafraîchissement des cours pendant les fenêtres crypto (`15000 ms`, soit toutes les 15 secondes).
+`CRYPTO_REFRESH_MS` fixe le délai minimal entre deux requêtes groupées CoinGecko (`60000 ms`, soit une minute). La première fenêtre active déclenche une requête pour toutes les cryptos ; les fenêtres suivantes partagent le résultat, même avec `display: 10`. Les appels reprennent lorsque ce délai est écoulé et qu’une fenêtre crypto est affichée.
 
 ## Défilement des GIF
 
@@ -148,13 +148,18 @@ Un appui sur le bouton tactile passe immédiatement au GIF suivant et remet le c
 
 Les cours sont récupérés auprès de **CoinGecko** (gratuit, sans clé) et affichés **entre les GIF et la météo** : après les lectures d’un GIF, une fenêtre s’affiche pour chaque cryptomonnaie du tableau `cryptos` de `/config.json`, dans l’ordre du tableau, puis la météo, puis le GIF suivant démarre. Jusqu’à **10 cryptomonnaies** peuvent être configurées.
 
-- prix en **CHF** (grand format) et en **USD** (secondaire) ;
+- prix en **CHF** (grand format) et en **USD** (secondaire), avec 2 décimales à partir de 1 et 4 à 8 décimales pour les petits cours ;
 - variation sur **24 h** (vert si positive, rouge si négative) ;
-- mention `LIVE` et rafraîchissement du cours toutes les **15 secondes** pendant l’affichage.
+- interface cyberpunk : anneaux cyan/magenta, emblème de la crypto et chiffres à contours nets ;
+- âge du **cours chez CoinGecko** (`COURS … S/MIN`), calculé avec `last_updated_at`, et actualisation groupée au plus une fois par minute pendant les fenêtres crypto ;
+- statut `CACHE` après une erreur réseau/API, `RETARD` au-delà de 2 minutes, et `COURS INDISPONIBLE` si aucun cours valide de moins de 15 minutes n’est disponible ;
+- variation `24H --` si CoinGecko ne fournit pas de variation, sans inventer un taux nul.
 
 Chaque entrée possède un identifiant CoinGecko (`id`) obligatoire ; `nom`, `symbole`, `couleur` et `display` sont optionnels. Pour les cryptos courantes (Bitcoin, Ethereum, Solana, Cardano, Dogecoin, XRP, Litecoin, Polkadot, Chainlink, BNB, Tether, TRON), le nom, le symbole et la couleur sont fournis automatiquement. Les durées d’affichage se règlent avec `display` (secondes, `30` par défaut, `0` désactive la fenêtre correspondante).
 
-La requête utilise **HTTPS** avec validation des racines Let’s Encrypt (ISRG Root X1/X2) et une synchronisation NTP de l’heure, nécessaire à la vérification du certificat. Aucune donnée personnelle n’est envoyée. Les cours sont mis en cache 5 minutes pour limiter les appels à l’API ; après 3 échecs consécutifs, le sketch patiente 10 minutes avant de réessayer.
+La requête utilise **HTTPS** avec validation des racines Let’s Encrypt (ISRG Root X1/X2) et une synchronisation NTP de l’heure, nécessaire à la vérification du certificat. Aucune donnée personnelle n’est envoyée. La requête `/simple/price` regroupe les identifiants des fenêtres actives, avec `include_last_updated_at=true` et `precision=full`. Les prix non numériques, nuls, négatifs ou datés de plus de 15 minutes sont rejetés. Après une erreur, les cours précédents restent affichables jusqu’à cette limite, avec leur âge réel. Le délai de nouvel essai est de 30 secondes, puis 10 minutes après 3 échecs consécutifs. Une réponse HTTP 429 impose un délai partagé selon `Retry-After` (1 minute à 1 heure ; 10 minutes si absent).
+
+Il s’agit d’une interrogation périodique de l’API, dont les réponses sont elles-mêmes mises en cache par CoinGecko, pas d’un flux boursier instantané. [Documentation CoinGecko : fraîcheur des cours](https://support.coingecko.com/articles/7785031254-how-can-i-determine-if-the-pricing-data-for-the-coin-is-outdated-or-stale). La configuration existante, y compris `ripple` pour XRP et `cardano` pour ADA, reste compatible.
 
 ## Météo et WiFi
 
@@ -195,7 +200,7 @@ Le WiFi, la localisation et le rythme de défilement sont lus au démarrage depu
 - `cryptos` : tableau des cryptomonnaies à afficher, dans l’ordre du tableau, **10 entrées maximum**. Chaque entrée accepte les clés suivantes :
   - `id` (**obligatoire**) : identifiant CoinGecko en minuscules, chiffres et tirets (`bitcoin`, `ethereum`, `avalanche-2`, `usd-coin`, etc.) ;
   - `nom` (optionnel) : nom affiché en haut de l’écran (19 caractères maximum) ;
-  - `symbole` (optionnel) : 1 à 3 caractères affichés dans le disque coloré ;
+  - `symbole` (optionnel) : 1 à 3 caractères affichés dans l’emblème à anneaux néon ;
   - `couleur` (optionnel) : couleur au format `#RRGGBB` (ou `0xRRGGBB`) ;
   - `display` (optionnel) : durée d’affichage en secondes (`0` à `3600`, défaut `30`). `0` désactive la fenêtre de cette crypto.
   - Sans `nom`, `symbole` ni `couleur`, des valeurs par défaut sont déduites de l’identifiant (table de cryptos courantes ou initiale du nom).
@@ -209,9 +214,21 @@ Si `config.json` est absent ou invalide, le sketch continue à afficher les GIF 
 ### Affichage
 
 - températures en degrés Celsius ;
-- condition météo (ciel dégagé, pluie, neige, orage, etc.) avec une icône simple ;
+- condition météo (ciel dégagé, pluie, neige, orage, etc.) avec une icône vectorielle au trait néon ;
 - ressenti ;
-- nom du lieu.
+- nom du lieu et âge du relevé.
+
+Les fenêtres crypto et météo partagent un habillage de viseur circulaire : fond bleu nuit, anneaux segmentés cyan/magenta et repères périphériques. Les noms et les valeurs longues utilisent automatiquement une police plus petite. Le rendu utilise les primitives Adafruit GFX et les polices fournies avec cette bibliothèque, sans image à charger sur la SD ni framebuffer supplémentaire sur l’ESP32.
+
+![Aperçu des fenêtres crypto et météo cyberpunk, avec données fictives](docs/ui-preview/apercu.png)
+
+L’aperçu est produit à partir des fonctions de dessin du sketch, en 240 × 240 pixels. Les données illustrées sont fictives. Pour le régénérer sur ordinateur avec `g++`, Python, Pillow et une copie de la bibliothèque Adafruit GFX :
+
+```bash
+python3 tools/ui-preview/preview.py /chemin/vers/Adafruit-GFX-Library
+```
+
+Le script produit aussi les variantes météo et des cas de textes longs dans `docs/ui-preview/`.
 
 La météo est mise en cache 10 minutes : si plusieurs GIF s’enchaînent rapidement, l’API n’est pas appelée à chaque transition. Le dernier relevé reste utilisable jusqu’à 1 heure.
 
@@ -316,7 +333,7 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Vérifier que le tableau `cryptos` de `/config.json` contient au moins une entrée avec un `id` valide et un `display` supérieur à `0` (`0` désactive la fenêtre concernée).
 - Les fenêtres apparaissent entre les GIF et la météo, après `animetedGif` lectures d’un GIF, dans l’ordre du tableau `cryptos`.
 - Consulter le moniteur série : `Heure NTP synchronisee`, `BITCOIN : ...`, `SOLANA : ...`, `... : echec HTTP (429)`, et la liste `Cryptos : N fenetre(s)`.
-- Une erreur `429` indique une limite temporaire de l’API CoinGecko : attendre quelques minutes (le sketch patiente 10 minutes après 3 échecs).
+- Une erreur `429` indique une limite temporaire de l’API CoinGecko : attendre quelques minutes (le sketch respecte `Retry-After`, ou patiente 10 minutes si ce délai est absent).
 - Vérifier que le réseau WiFi est en **2,4 GHz** et que l’accès Internet fonctionne.
 - L’heure doit être synchronisée par NTP pour valider le certificat HTTPS.
 
@@ -343,8 +360,18 @@ Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour Gi
 - Chaque GIF est relancé à la fin de chaque lecture ; après `animetedGif` lectures, les fenêtres des cryptos configurées s’affichent dans l’ordre du tableau, puis la météo, puis le GIF suivant démarre.
 - La configuration WiFi, la position, le nombre de lectures par GIF, la liste des cryptos et les durées d’affichage sont lues dans `/config.json` sur la carte SD au démarrage.
 - La météo provient d’Open-Meteo en HTTP (données publiques, aucune clé ni donnée personnelle envoyée) et est mise en cache 10 minutes.
-- Les cours des cryptomonnaies proviennent de CoinGecko en HTTPS (racines ISRG Root X1/X2, heure synchronisée par NTP), rafraîchis toutes les 15 secondes pendant l’affichage et mis en cache 5 minutes.
+- Les cours des cryptomonnaies proviennent de CoinGecko en HTTPS (racines ISRG Root X1/X2, heure synchronisée par NTP), via une requête groupée au plus par minute pendant les fenêtres crypto. L’âge affiché vient du timestamp CoinGecko ; les valeurs de plus de 15 minutes ne sont plus affichées.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
+
+## Vérification des cours sur ordinateur
+
+Les tests de régression exécutent le formatage, la validation des réponses JSON, le calcul de l’âge, le délai partagé et le recul après erreur depuis les fonctions réelles du sketch :
+
+```bash
+python3 tests/crypto_regression.py /chemin/vers/ArduinoJson
+```
+
+Ils nécessitent `g++`, Python et ArduinoJson 7. Aucun accès réseau ni matériel n’est utilisé.
 
 ## Licence
 
