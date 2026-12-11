@@ -33,8 +33,40 @@ Adafruit_GC9A01A tft(&SPI, TFT_DC, TFT_CS, TFT_RST);
 const uint32_t TFT_FREQUENCY = 40000000;  // 40 MHz
 const uint32_t SD_FREQUENCY  = 10000000;  // 10 MHz
 
-const char* GIF_PATH = "/eye.gif";
 const uint16_t GIF_RESTART_DELAY_MS = 10;
+
+// Nombre de lectures completes d'un GIF avant de passer au suivant.
+const uint8_t GIF_LOOPS_PER_FILE = 5;
+
+// ============================================================
+// Bouton tactile TTP223 sur GPIO6
+// ============================================================
+
+#define TOUCH_PIN 6
+
+// Sortie du TTP223 : HIGH quand le pad est touche (reglage par defaut).
+// Remplacer TOUCH_ACTIVE_HIGH par TOUCH_ACTIVE_LOW si le module est
+// configure avec une sortie active basse.
+#define TOUCH_ACTIVE_HIGH 1
+#define TOUCH_ACTIVE_LOW  0
+#define TOUCH_ACTIVE_LEVEL TOUCH_ACTIVE_HIGH
+
+const uint16_t TOUCH_DEBOUNCE_MS = 60;
+const uint16_t TOUCH_POLL_MS = 5;
+
+bool touchEtatStable = false;
+uint32_t touchDernierChangementMs = 0;
+
+// ============================================================
+// Liste des GIF presents a la racine de la carte SD
+// ============================================================
+
+const uint8_t MAX_GIFS = 32;
+const uint8_t GIF_NAME_MAX = 64;
+
+char listeGIFs[MAX_GIFS][GIF_NAME_MAX];
+uint8_t nombreGIFs = 0;
+uint8_t indexGIF = 0;
 
 // ============================================================
 // Decodeur GIF
@@ -46,6 +78,9 @@ File gifFile;
 bool gifActif = false;
 int16_t gifOffsetX = 0;
 int16_t gifOffsetY = 0;
+
+// Nombre de lectures completes du GIF courant depuis son lancement.
+uint8_t bouclesGIF = 0;
 
 // Le GC9A01 fait 240 pixels de large.
 uint16_t lignePixels[240];
@@ -215,19 +250,165 @@ void afficherErreur(const char* ligne1, const char* ligne2) {
 }
 
 // ============================================================
+// Bouton tactile TTP223
+// ============================================================
+
+void initialiserBoutonTactile() {
+#if TOUCH_ACTIVE_LEVEL == TOUCH_ACTIVE_HIGH
+  pinMode(TOUCH_PIN, INPUT_PULLDOWN);
+#else
+  pinMode(TOUCH_PIN, INPUT_PULLUP);
+#endif
+
+  touchEtatStable = (digitalRead(TOUCH_PIN) == TOUCH_ACTIVE_LEVEL);
+  touchDernierChangementMs = millis();
+
+  Serial.printf(
+    "Bouton tactile pret sur GPIO%d (niveau actif : %s).\n",
+    TOUCH_PIN,
+    TOUCH_ACTIVE_LEVEL == TOUCH_ACTIVE_HIGH ? "HIGH" : "LOW"
+  );
+}
+
+// Retourne true une seule fois, au moment ou l'appui est confirme.
+bool boutonTactilePresse() {
+  bool appuye = (digitalRead(TOUCH_PIN) == TOUCH_ACTIVE_LEVEL);
+
+  if (appuye == touchEtatStable) {
+    return false;
+  }
+
+  uint32_t maintenant = millis();
+
+  if (maintenant - touchDernierChangementMs < TOUCH_DEBOUNCE_MS) {
+    return false;
+  }
+
+  touchEtatStable = appuye;
+  touchDernierChangementMs = maintenant;
+
+  return appuye;
+}
+
+// ============================================================
+// Recherche des GIF sur la carte SD
+// ============================================================
+
+bool estFichierGIF(const char* nom) {
+  size_t longueur = strlen(nom);
+
+  if (longueur < 5 || longueur >= GIF_NAME_MAX) {
+    return false;
+  }
+
+  // Ignorer les fichiers caches et ressources macOS (._eye.gif, etc.).
+  if (nom[0] == '.' || nom[0] == '_') {
+    return false;
+  }
+
+  const char* extension = nom + longueur - 4;
+
+  return extension[0] == '.' &&
+         (extension[1] == 'g' || extension[1] == 'G') &&
+         (extension[2] == 'i' || extension[2] == 'I') &&
+         (extension[3] == 'f' || extension[3] == 'F');
+}
+
+// Tri alphabetique : l'ordre de passage des GIF est stable entre deux
+// redemarrages de l'ESP32-S2.
+void trierGIFs() {
+  for (uint8_t i = 1; i < nombreGIFs; i++) {
+    char temporaire[GIF_NAME_MAX];
+
+    strncpy(temporaire, listeGIFs[i], GIF_NAME_MAX);
+    temporaire[GIF_NAME_MAX - 1] = '\0';
+
+    int8_t j = i - 1;
+
+    while (j >= 0 && strcmp(listeGIFs[j], temporaire) > 0) {
+      strncpy(listeGIFs[j + 1], listeGIFs[j], GIF_NAME_MAX);
+      listeGIFs[j + 1][GIF_NAME_MAX - 1] = '\0';
+      j--;
+    }
+
+    strncpy(listeGIFs[j + 1], temporaire, GIF_NAME_MAX);
+    listeGIFs[j + 1][GIF_NAME_MAX - 1] = '\0';
+  }
+}
+
+void scannerGIFs() {
+  nombreGIFs = 0;
+
+  File racine = SD.open("/");
+
+  if (!racine) {
+    Serial.println("ERREUR : impossible de parcourir la carte SD.");
+    return;
+  }
+
+  File entree;
+
+  while (nombreGIFs < MAX_GIFS && (entree = racine.openNextFile())) {
+    if (!entree.isDirectory()) {
+      const char* nom = entree.name();
+
+      // Certains cores renvoient le chemin complet : garder le nom seul.
+      while (*nom == '/') {
+        nom++;
+      }
+
+      if (estFichierGIF(nom)) {
+        listeGIFs[nombreGIFs][0] = '/';
+        strncpy(listeGIFs[nombreGIFs] + 1, nom, GIF_NAME_MAX - 2);
+        listeGIFs[nombreGIFs][GIF_NAME_MAX - 1] = '\0';
+        nombreGIFs++;
+      }
+    }
+
+    entree.close();
+  }
+
+  racine.close();
+
+  if (nombreGIFs == MAX_GIFS) {
+    Serial.printf(
+      "ATTENTION : liste limitee a %u GIF (dossier SD trop charge).\n",
+      MAX_GIFS
+    );
+  }
+
+  trierGIFs();
+}
+
+void afficherListeGIFs() {
+  Serial.printf("%u GIF trouve(s) sur la carte SD :\n", nombreGIFs);
+
+  for (uint8_t i = 0; i < nombreGIFs; i++) {
+    Serial.printf("  [%u] %s\n", i, listeGIFs[i]);
+  }
+}
+
+// ============================================================
 // Ouverture et demarrage de l'animation
 // ============================================================
 
-bool lancerGIF() {
+bool lancerGIF(const char* chemin) {
   if (!gif.open(
-        GIF_PATH,
+        chemin,
         ouvrirFichierGIF,
         fermerFichierGIF,
         lireFichierGIF,
         positionnerFichierGIF,
         dessinerGIF
       )) {
-    Serial.println("ERREUR : impossible d'ouvrir /eye.gif.");
+    Serial.printf("ERREUR : impossible d'ouvrir %s.\n", chemin);
+
+    // Si le fichier a ete ouvert mais que le GIF est invalide, le fermer
+    // pour liberer le descripteur avant de passer au suivant.
+    if (gifFile) {
+      gifFile.close();
+    }
+
     gifActif = false;
     return false;
   }
@@ -235,7 +416,13 @@ bool lancerGIF() {
   int16_t largeur = gif.getCanvasWidth();
   int16_t hauteur = gif.getCanvasHeight();
 
-  Serial.printf("Dimensions du GIF : %d x %d\n", largeur, hauteur);
+  Serial.printf(
+    "GIF charge : %s (%d x %d, %u octets)\n",
+    chemin,
+    largeur,
+    hauteur,
+    static_cast<unsigned int>(gifFile.size())
+  );
 
   if (largeur > tft.width() || hauteur > tft.height()) {
     Serial.println("ATTENTION : le GIF depasse 240 x 240 et sera coupe.");
@@ -260,6 +447,43 @@ bool lancerGIF() {
   return true;
 }
 
+// Passe au GIF suivant de la liste. Les fichiers illisibles sont ignores.
+bool afficherGIFSuivant() {
+  if (nombreGIFs == 0) {
+    return false;
+  }
+
+  if (gifActif) {
+    gif.close();
+    gifActif = false;
+  }
+
+  uint8_t essais = 0;
+
+  while (essais < nombreGIFs) {
+    indexGIF = (indexGIF + 1) % nombreGIFs;
+    essais++;
+
+    if (lancerGIF(listeGIFs[indexGIF])) {
+      bouclesGIF = 0;
+
+      Serial.printf(
+        "GIF suivant (%u/%u).\n",
+        (unsigned int)(indexGIF + 1),
+        (unsigned int)nombreGIFs
+      );
+      return true;
+    }
+
+    Serial.printf("GIF ignore : %s\n", listeGIFs[indexGIF]);
+  }
+
+  Serial.println("ERREUR : aucun GIF lisible sur la carte SD.");
+  afficherErreur("ERREUR", "Aucun GIF lisible");
+
+  return false;
+}
+
 // ============================================================
 // Initialisation
 // ============================================================
@@ -270,8 +494,10 @@ void setup() {
 
   Serial.println();
   Serial.println("====================================");
-  Serial.println(" GC9A01 + SD + GIF - SPI MATERIEL");
+  Serial.println(" GC9A01 + SD + GIF + TOUCH - SPI MATERIEL");
   Serial.println("====================================");
+
+  initialiserBoutonTactile();
 
   pinMode(TFT_CS, OUTPUT);
   pinMode(SD_CS, OUTPUT);
@@ -309,31 +535,23 @@ void setup() {
 
   Serial.println("Carte SD initialisee.");
 
-  if (!SD.exists(GIF_PATH)) {
-    Serial.println("ERREUR : /eye.gif introuvable.");
-    afficherErreur("ERREUR", "eye.gif introuvable");
+  scannerGIFs();
+  afficherListeGIFs();
+
+  if (nombreGIFs == 0) {
+    Serial.println(
+      "ERREUR : aucun fichier .gif a la racine de la carte SD."
+    );
+    afficherErreur("ERREUR", "Aucun GIF sur la SD");
     return;
   }
-
-  File test = SD.open(GIF_PATH, FILE_READ);
-
-  if (!test) {
-    Serial.println("ERREUR : ouverture de /eye.gif impossible.");
-    afficherErreur("ERREUR", "Ouverture GIF impossible");
-    return;
-  }
-
-  Serial.printf(
-    "Taille du GIF : %u octets\n",
-    static_cast<unsigned int>(test.size())
-  );
-
-  test.close();
 
   // Adafruit_GFX utilise les valeurs RGB565 natives de l'ESP32.
   gif.begin(LITTLE_ENDIAN_PIXELS);
 
-  if (!lancerGIF()) {
+  indexGIF = 0;
+
+  if (!lancerGIF(listeGIFs[0])) {
     afficherErreur("ERREUR", "GIF incompatible");
   }
 }
@@ -348,15 +566,60 @@ void loop() {
     return;
   }
 
-  // true : respecter les delais contenus dans le GIF.
-  if (!gif.playFrame(true, nullptr)) {
+  // Un appui sur le bouton tactile passe au GIF suivant.
+  if (boutonTactilePresse()) {
+    Serial.println("Bouton tactile : changement de GIF.");
+    afficherGIFSuivant();
+    return;
+  }
+
+  int delaiFrame = 0;
+
+  // false : ne pas bloquer, le delai est gere plus bas pour pouvoir
+  // surveiller le bouton tactile entre deux images.
+  if (!gif.playFrame(false, &delaiFrame)) {
     gif.close();
     gifActif = false;
 
+    bouclesGIF++;
+
+    // Le GIF a ete joue entierement : passer au suivant apres
+    // GIF_LOOPS_PER_FILE lectures, sinon le relancer.
+    if (bouclesGIF >= GIF_LOOPS_PER_FILE) {
+      Serial.printf(
+        "%u lectures terminees : passage automatique au GIF suivant.\n",
+        (unsigned int)bouclesGIF
+      );
+
+      afficherGIFSuivant();
+      return;
+    }
+
+    Serial.printf(
+      "Lecture %u/%u terminee, redemarrage du GIF.\n",
+      (unsigned int)bouclesGIF,
+      (unsigned int)GIF_LOOPS_PER_FILE
+    );
+
     delay(GIF_RESTART_DELAY_MS);
 
-    if (!lancerGIF()) {
+    if (!lancerGIF(listeGIFs[indexGIF])) {
       afficherErreur("ERREUR", "Redemarrage GIF impossible");
     }
+
+    return;
+  }
+
+  uint32_t echeance = millis() + delaiFrame;
+
+  while ((int32_t)(millis() - echeance) < 0) {
+    // Pendant l'attente entre deux images, surveiller le bouton tactile.
+    if (boutonTactilePresse()) {
+      Serial.println("Bouton tactile : changement de GIF.");
+      afficherGIFSuivant();
+      return;
+    }
+
+    delay(TOUCH_POLL_MS);
   }
 }

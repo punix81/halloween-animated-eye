@@ -1,7 +1,7 @@
 # Œil démoniaque Halloween — ESP32-S2 + écran rond GC9A01 + GIF sur microSD
 
 Projet Arduino pour afficher une animation d’œil démoniaque sur un écran rond GC9A01 de 240 × 240 pixels.  
-L’animation est lue depuis une carte microSD sous forme de fichier GIF (`eye.gif`).
+Les animations sont lues depuis une carte microSD sous forme de fichiers GIF et un bouton tactile permet de passer d’un GIF à l’autre.
 
 ## Aperçu
 
@@ -9,15 +9,17 @@ Le sketch :
 
 - initialise un écran TFT rond GC9A01 en SPI matériel ;
 - initialise une carte microSD sur le même bus SPI ;
-- lit le fichier `/eye.gif` depuis la carte SD ;
-- décode le GIF avec la bibliothèque `AnimatedGIF` ;
-- affiche l’animation en boucle infinie sur l’écran.
+- recherche automatiquement tous les fichiers `.gif` à la racine de la carte SD ;
+- décode les GIF avec la bibliothèque `AnimatedGIF` ;
+- joue chaque GIF entièrement `5` fois, puis passe automatiquement au suivant ;
+- change aussi de GIF à chaque appui sur le bouton tactile TTP223 branché sur `GPIO 6`.
 
 ## Matériel nécessaire
 
 - 1 carte compatible ESP32-S2
 - 1 écran rond TFT GC9A01 240 × 240 pixels
 - 1 module lecteur de carte microSD SPI
+- 1 module bouton tactile capacitif TTP223
 - 1 carte microSD formatée en FAT32
 - Fils Dupont
 - Alimentation USB ou alimentation 5 V adaptée à la carte ESP32-S2
@@ -35,11 +37,13 @@ Le code utilise un bus SPI matériel partagé entre l’écran et la carte SD.
 | TFT RST | GPIO 8 | écran GC9A01 |
 | TFT CS | GPIO 10 | écran GC9A01 |
 | SD CS | GPIO 34 | module microSD |
+| Bouton tactile OUT | GPIO 6 | module TTP223 |
 
 Notes importantes :
 
 - L’écran et la carte SD partagent `MOSI`, `SCLK` et, si présent côté écran, `MISO`.
 - Chaque périphérique doit avoir son propre `CS`.
+- Le module TTP223 est alimenté en `3,3 V` : `VCC` → `3,3 V`, `GND` → `GND`, `OUT` → `GPIO 6`.
 - Vérifier la logique de tension de vos modules. La plupart des modules ESP32-S2 utilisent du 3,3 V.
 - Si votre module microSD ne fonctionne pas sur GPIO 34, choisissez une autre broche libre et modifiez `SD_CS` dans `halloween_Globe_eye.ino`.
 
@@ -59,25 +63,24 @@ Les bibliothèques suivantes sont généralement incluses avec le support ESP32 
 ## Préparation de la carte microSD
 
 1. Formater la carte microSD en `FAT32`.
-2. Copier le fichier GIF à la racine de la carte.
-3. Renommer le fichier exactement :
-
-```text
-eye.gif
-```
-
-Le chemin attendu par le programme est :
+2. Copier un ou plusieurs fichiers GIF à la racine de la carte.
+3. Garder l’extension `.gif` ; les noms de fichiers sont libres :
 
 ```text
 /eye.gif
+/eye_angry.gif
+/eye_sleepy.gif
 ```
 
-Recommandations pour le GIF :
+Au démarrage, le sketch parcourt la racine de la carte et charge tous les fichiers dont l’extension est `.gif`. Ils sont triés par ordre alphabétique, le premier est lu en boucle et chaque appui sur le bouton tactile passe au GIF suivant. Après le dernier fichier, la sélection revient au premier.
+
+Recommandations pour chaque GIF :
 
 - taille idéale : `240 × 240 px` ;
 - format : GIF animé ;
 - éviter les fichiers trop lourds pour garder une lecture fluide ;
-- si le GIF dépasse `240 × 240 px`, il sera coupé par le sketch.
+- si le GIF dépasse `240 × 240 px`, il sera coupé par le sketch ;
+- maximum `32` GIF à la racine (les dossiers et fichiers cachés type `._eye.gif` sont ignorés).
 
 ## Installation avec Arduino IDE
 
@@ -89,7 +92,7 @@ Recommandations pour le GIF :
 6. Brancher l’ESP32-S2 en USB.
 7. Sélectionner le bon port série.
 8. Téléverser le sketch.
-9. Insérer la carte microSD contenant `eye.gif`.
+9. Insérer la carte microSD contenant un ou plusieurs `.gif`.
 10. Ouvrir le moniteur série à `115200 bauds` pour vérifier le démarrage.
 
 ## Configuration principale
@@ -107,16 +110,47 @@ Les paramètres importants sont au début du fichier `halloween_Globe_eye.ino`.
 
 #define SD_CS 34
 
+#define TOUCH_PIN 6
+#define TOUCH_ACTIVE_LEVEL TOUCH_ACTIVE_HIGH
+
 const uint32_t TFT_FREQUENCY = 40000000;
 const uint32_t SD_FREQUENCY  = 10000000;
 
-const char* GIF_PATH = "/eye.gif";
 const uint16_t GIF_RESTART_DELAY_MS = 10;
+const uint8_t GIF_LOOPS_PER_FILE = 5;
+const uint16_t TOUCH_DEBOUNCE_MS = 60;
 ```
 
 Si vous utilisez d’autres broches, modifiez ces valeurs avant le téléversement.
 
 `GIF_RESTART_DELAY_MS` contrôle la petite pause entre la dernière image du GIF et son redémarrage. La valeur `10` garde une boucle quasiment continue.
+
+`GIF_LOOPS_PER_FILE` contrôle le nombre de lectures complètes d’un GIF avant le passage automatique au suivant (`5` par défaut).
+
+## Défilement des GIF
+
+Chaque GIF est joué entièrement `GIF_LOOPS_PER_FILE` fois (`5` par défaut) avant que le sketch ne passe automatiquement au suivant. Après le dernier fichier, la liste reprend au premier.
+
+Un appui sur le bouton tactile passe immédiatement au GIF suivant et remet le compteur de lectures à zéro.
+
+## Bouton tactile TTP223
+
+Le module TTP223 délivre un niveau `HIGH` tant que le pad est touché. Chaque appui confirmé passe au GIF suivant de la liste alphabétique ; après le dernier fichier, la sélection revient au premier.
+
+- `TOUCH_PIN` : broche du signal `OUT` du module (`6` par défaut).
+- `TOUCH_ACTIVE_LEVEL` : `TOUCH_ACTIVE_HIGH` par défaut. Utiliser `TOUCH_ACTIVE_LOW` si le module est configuré en sortie active basse.
+- `TOUCH_DEBOUNCE_MS` : anti-rebond, `60 ms` par défaut.
+- Le bouton est surveillé entre deux images du GIF : la réaction est rapide même si le GIF contient des images lentes.
+
+Câblage du module :
+
+```text
+TTP223 VCC -> 3,3 V
+TTP223 GND -> GND
+TTP223 OUT -> GPIO 6
+```
+
+Les GIF illisibles sont ignorés : le sketch essaie automatiquement le fichier suivant.
 
 ## Architecture du dépôt
 
@@ -140,7 +174,7 @@ Rôle des dossiers :
 - `docs/` : photos de montage, schémas de câblage, notes de boîtier ou documentation complémentaire.
 - `.gitignore` : exclut les fichiers locaux inutiles comme la configuration IDE.
 
-Important : le GIF sauvegardé dans `assets/gifs/` sert d’archive pour GitHub. Pour faire fonctionner le montage, copiez le GIF voulu à la racine de la carte microSD et renommez-le exactement `eye.gif`.
+Important : les GIF sauvegardés dans `assets/gifs/` servent d’archive pour GitHub. Pour faire fonctionner le montage, copiez les GIF voulus à la racine de la carte microSD en conservant l’extension `.gif`.
 
 ## Dépannage
 
@@ -151,11 +185,30 @@ Important : le GIF sauvegardé dans `assets/gifs/` sert d’archive pour GitHub.
 - Tester une autre carte microSD.
 - Réduire `SD_FREQUENCY` à `4000000` si le module SD est instable.
 
-### Message : `eye.gif introuvable`
+### Message : `Aucun GIF sur la SD`
 
-- Vérifier que le fichier est à la racine de la carte microSD.
-- Vérifier que le nom est exactement `eye.gif`.
-- Éviter `eye.gif.gif`, fréquent sous Windows si les extensions sont masquées.
+- Vérifier qu’au moins un fichier `.gif` est à la racine de la carte microSD.
+- Vérifier l’extension réelle du fichier (éviter `eye.gif.gif`, fréquent sous Windows si les extensions sont masquées).
+- Le fichier doit se trouver à la racine, pas dans un sous-dossier.
+
+### Le bouton tactile ne change pas de GIF
+
+- Vérifier `VCC`, `GND` et `OUT` du module TTP223 (`OUT` sur `GPIO 6`).
+- Vérifier dans le moniteur série que la ligne `Bouton tactile pret sur GPIO6` s’affiche.
+- Si le module est configuré en sortie active basse, passer `TOUCH_ACTIVE_LEVEL` à `TOUCH_ACTIVE_LOW`.
+- Vérifier qu’au moins deux fichiers `.gif` sont présents sur la carte SD.
+
+### Un GIF n’apparaît pas dans la liste
+
+- L’extension doit être `.gif` (minuscules ou majuscules acceptées).
+- Les dossiers et fichiers cachés (`._...`) sont ignorés.
+- La liste est limitée à `32` GIF et triée par ordre alphabétique.
+
+### Le GIF ne passe pas au suivant automatiquement
+
+- Vérifier `GIF_LOOPS_PER_FILE` (`5` par défaut).
+- Le passage n’a lieu qu’à la fin d’une lecture complète du GIF ; un GIF long peut mettre du temps.
+- Un appui sur le bouton tactile force immédiatement le passage au suivant.
 
 ### Écran noir
 
@@ -174,7 +227,10 @@ Important : le GIF sauvegardé dans `assets/gifs/` sert d’archive pour GitHub.
 
 - L’écran est initialisé à `40 MHz`.
 - La carte SD est initialisée à `10 MHz`.
-- Le GIF est relancé automatiquement quand la dernière image est atteinte.
+- Tous les GIF de la racine sont détectés au démarrage et triés alphabétiquement.
+- Le bouton TTP223 est lu en digital avec un anti-rebond de `60 ms`.
+- Le délai entre deux images est géré par le sketch pour rester réactif au bouton tactile.
+- Chaque GIF est relancé à la fin de chaque lecture ; après `GIF_LOOPS_PER_FILE` lectures, le GIF suivant démarre automatiquement.
 - Le rendu utilise `drawRGBBitmap()` ligne par ligne pour limiter la mémoire utilisée.
 
 ## Licence
